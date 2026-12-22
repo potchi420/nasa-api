@@ -1,0 +1,28 @@
+import type { SourceResult, SunActivity } from '../../shared/types.js'
+import { getJson } from '../lib/http.js'
+
+const ENDPOINT = 'https://ccmc.gsfc.nasa.gov/DONKI-API/get'
+const FIRST_RECORDS = '2010-04-03'
+
+interface Flare { beginTime: string; peakTime: string | null; classType: string }
+interface Storm { startTime: string; allKpIndex?: { kpIndex: number }[] | null }
+
+export async function getSun(day: string): Promise<SourceResult<SunActivity>> {
+  if (day < FIRST_RECORDS) return { status: 'none', reason: "NASA's solar event records start in April 2010." }
+  const query = `startDate=${day}&endDate=${day}`
+  const [flares, storms] = (await Promise.all([
+    getJson('DONKI', `${ENDPOINT}/FLR?${query}`),
+    getJson('DONKI', `${ENDPOINT}/GST?${query}`),
+  ])) as [Flare[], Storm[]]
+  const data: SunActivity = {
+    flares: flares
+      .filter((f) => f.beginTime.startsWith(day))
+      .map((f) => ({ peak: f.peakTime ?? f.beginTime, classType: f.classType })),
+    storms: storms
+      .filter((s) => s.startTime.startsWith(day))
+      .map((s) => ({ start: s.startTime, maxKp: Math.max(0, ...(s.allKpIndex ?? []).map((k) => k.kpIndex)) })),
+  }
+  return data.flares.length || data.storms.length
+    ? { status: 'exact', day, data }
+    : { status: 'none', reason: 'No flares or storms were recorded on this day.' }
+}
