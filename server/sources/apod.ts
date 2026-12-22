@@ -28,7 +28,7 @@ export function findImage(entry: Entry): string | null {
 export function toPicture(entry: Entry): Picture {
   return {
     title: plainText(entry.title ?? ''),
-    explanation: plainText(entry.explanation ?? '').replace(/^Explanation:\s*/, ''),
+    explanation: plainText(entry.explanation ?? '').replace(/^\W*(?:Explanation\s*:\s*)+/i, ''),
     credit: plainText(entry.credit ?? '').replace(/^(Image )?Credit:\s*/i, ''),
     mediaType: entry.media_type ?? 'image',
     imageUrl: findImage(entry),

@@ -1,0 +1,219 @@
+import { useEffect, useState, type ReactNode } from 'react'
+import type { SourceResult, Weather } from '../../shared/types'
+import { formatDay } from '../../shared/dates'
+import type { Loaded } from '../App'
+import { ready, type DayData } from '../day/data'
+import { libraryPage, overlayFor, overlayNames, OVERLAYS, searchLibrary, SUN_VIEWS, type LibraryItem } from '../day/images'
+import { MILESTONES } from '../day/milestones'
+import { BODY } from '../space/bodies'
+import { AU } from '../space/ephemeris'
+import type { Space } from '../space/engine'
+import { isPast, setState, useSpace } from '../space/store'
+import Photo from './Photo'
+
+const round = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
+export function distanceText(km: number): string {
+  if (km < 1) return `${round(km * 1000)} m`
+  if (km < 1e6) return `${round(km)} km`
+  if (km < 1e9) return `${round(km / 1e6, 1)} million km`
+  return `${round(km / 1e9, 2)} billion km`
+}
+export function lightText(km: number): string {
+  const s = km / 299_792.458
+  if (s < 90) return `${round(s, 1)} seconds`
+  if (s < 5400) return `${round(s / 60, 1)} minutes`
+  return `${round(s / 3600, 1)} hours`
+}
+
+const Heading = ({ children }: { children: ReactNode }) => <h3 className="mt-7 mb-2 font-semibold">{children}</h3>
+
+function WeatherHere({ day, lat, lon }: { day: string; lat: number; lon: number }) {
+  const [state, setWeather] = useState<SourceResult<Weather> | { status: 'loading' } | { status: 'failed'; reason: string }>({ status: 'loading' })
+  useEffect(() => {
+    setWeather({ status: 'loading' })
+    const abort = new AbortController()
+    fetch(`/api/weather/${day}?lat=${lat.toFixed(2)}&lon=${lon.toFixed(2)}`, { signal: abort.signal })
+      .then(async (r) => { const body = await r.json(); if (!r.ok) throw new Error(body.error); setWeather(body) })
+      .catch((e: Error) => { if (!abort.signal.aborted) setWeather({ status: 'failed', reason: e.message || 'The weather did not load.' }) })
+    return () => abort.abort()
+  }, [day, lat, lon])
+  if (state.status === 'loading') return <p className="mt-2 text-dust">Looking up the weather…</p>
+  if (!('data' in state)) return <p className="mt-2 text-dust">{state.reason}</p>
+  const w = state.data
+  return (
+    <dl className="facts mt-3">
+      <dt>Temperature</dt><dd>{round(w.min)} to {round(w.max)} °C</dd>
+      <dt>Rain</dt><dd>{w.rainMm < 0.1 ? 'None' : `${round(w.rainMm, 1)} mm`}</dd>
+      <dt>Wind</dt><dd>{round(w.windMs * 3.6)} km/h</dd>
+      {w.cloud !== null && <><dt>Cloud</dt><dd>{round(w.cloud)}% of the sky</dd></>}
+    </dl>
+  )
+}
+
+function Gallery({ query }: { query: string }) {
+  const [items, setItems] = useState<LibraryItem[] | null | 'failed'>(null)
+  useEffect(() => {
+    let live = true
+    setItems(null)
+    searchLibrary(query, { size: 6 }).then((x) => live && setItems(x)).catch(() => live && setItems('failed'))
+    return () => { live = false }
+  }, [query])
+  if (items === 'failed' || (items && !items.length)) return null
+  return (
+    <>
+      <Heading>From NASA's photo library</Heading>
+      <ul className="grid grid-cols-3 gap-1.5">
+        {(items ?? Array.from({ length: 6 }, () => null)).map((item, i) => (
+          <li key={item?.id ?? i} className="aspect-square bg-raised">
+            {item && <a href={libraryPage(item.id)} target="_blank" rel="noreferrer" title={item.title}><img src={item.thumb} alt={item.title} loading="lazy" className="size-full object-cover" /></a>}
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
+interface Props {
+  space: Space | null; id: string; day: string; data: DayData; earthPhoto: Loaded<{ satellite: string; day: string }>; sunPhoto: Loaded<{ by: string; taken: string }>
+  overlayState: string; onSelect: (id: string) => void; onDay: (day: string) => void
+}
+
+function EarthPart({ day, data, earthPhoto, overlayState }: Props) {
+  const overlay = useSpace((s) => s.overlay)
+  const about = overlayFor(overlay, day)?.about
+  const first = OVERLAYS.filter((o) => o.id === overlay).map((o) => o.from).sort()[0]
+  return (
+    <>
+      <p className="mt-3 text-dust">
+        {earthPhoto.status === 'loading' ? 'Loading the satellite picture of this day…'
+          : earthPhoto.status === 'ready' ? `These are the real clouds and land of ${formatDay(earthPhoto.data.day)}, photographed by the ${earthPhoto.data.satellite} satellite.`
+          : day < '2000-02-24' ? 'Daily satellite pictures start in February 2000, so this is a cloudless map.' : 'There is no complete satellite picture for this day yet, so this is a cloudless map.'}
+      </p>
+      <label className="mt-5 block font-semibold">Lay over the globe
+        <select className="pick mt-1 block w-full font-normal" value={overlay} onChange={(e) => setState({ overlay: e.target.value })}>
+          <option value="none">Nothing</option>
+          {overlayNames.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+      <p role="status" className="mt-2 text-sm text-dust">
+        {overlayState === 'loading' ? 'Loading…' : overlayState === 'ready' ? about : overlayState === 'none' ? `No measurements for this day.${first && day < first ? ` They start on ${formatDay(first)}.` : ''}` : overlayState === 'failed' ? 'NASA did not send this layer. Pick it again to retry.' : ''}
+      </p>
+      {ready(data.events) && (
+        <>
+          <Heading>On the ground that day</Heading>
+          <ul className="space-y-1.5 text-[0.95rem]">
+            {data.events.data.slice(0, 12).map((e) => <li key={e.title}><a className="quiet" href={e.link} target="_blank" rel="noreferrer">{e.title}</a> <span className="text-dust">{e.kind}</span></li>)}
+          </ul>
+          {data.events.data.length > 12 && <p className="mt-2 text-sm text-dust">And {data.events.data.length - 12} more, all pinned on the globe.</p>}
+        </>
+      )}
+      {ready(data.epic) && (
+        <>
+          <Heading>Photographed from deep space</Heading>
+          <Photo url={data.epic.data[Math.floor(data.epic.data.length / 2)].url} alt="The whole sunlit side of Earth on this day" />
+        </>
+      )}
+    </>
+  )
+}
+
+function SunPart({ day, data, sunPhoto }: Props) {
+  const view = useSpace((s) => s.sunView)
+  const chosen = SUN_VIEWS.find((v) => v.id === view)!
+  return (
+    <>
+      <label className="mt-5 block font-semibold">Look at it in
+        <select className="pick mt-1 block w-full font-normal" value={view} onChange={(e) => setState({ sunView: e.target.value })}>
+          {SUN_VIEWS.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+        </select>
+      </label>
+      <p role="status" className="mt-2 text-sm text-dust">
+        {sunPhoto.status === 'loading' ? 'Loading a photo of the Sun from this day…'
+          : sunPhoto.status === 'ready' ? `${chosen.about} Taken by ${sunPhoto.data.by} at ${sunPhoto.data.taken.slice(11, 16)} UTC on ${formatDay(sunPhoto.data.taken.slice(0, 10))}. It covers the side that faced Earth.`
+          : day < '1996-01-16' ? 'Daily photos start in January 1996, so this surface is imagined.' : 'No photo was found for this day, so this surface is imagined.'}
+      </p>
+      {ready(data.sun) && (
+        <>
+          <Heading>What it did that day</Heading>
+          <dl className="facts">
+            <dt>Flares</dt><dd>{data.sun.data.flares.length ? data.sun.data.flares.map((f) => f.classType).join(', ') : 'None'}</dd>
+            <dt>Gas clouds thrown off</dt><dd>{data.sun.data.eruptions.count || 'None'}</dd>
+            <dt>Storms at Earth</dt><dd>{data.sun.data.storms.length ? `Reached ${Math.max(...data.sun.data.storms.map((s) => s.maxKp))} of 9` : 'None'}</dd>
+          </dl>
+        </>
+      )}
+    </>
+  )
+}
+
+export default function ObjectPanel(props: Props) {
+  const { space, id, day, data, onSelect, onDay } = props
+  const pin = useSpace((s) => s.pin)
+  const nearby = useSpace((s) => s.nearby)
+  const [, tick] = useState(0)
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 700); return () => clearInterval(t) }, [])
+  const body = space?.known(id) ?? BODY.get(id)
+  if (!body) return null
+  const span = space?.span(id)
+  const here = space?.exists(id)
+  const fromEarth = id === 'earth' ? null : space?.distanceBetween(id, 'earth')
+  const fromSun = id === 'sun' ? null : space?.distanceBetween(id, 'sun')
+  const history = MILESTONES.filter((m) => m.focus === id && m.day !== day)
+
+  return (
+    <>
+      {pin && pin.body === id && (
+        <div className="mb-6 bg-raised p-4">
+          <h3 className="font-semibold">{pin.title}</h3>
+          <p className="mt-1 text-[0.95rem]">{pin.text}</p>
+          {pin.link && <a className="quiet mt-2 inline-block text-sm" href={pin.link} target="_blank" rel="noreferrer">NASA's record of it</a>}
+          {id === 'earth' && (isPast(day) ? <WeatherHere day={day} lat={pin.lat} lon={pin.lon} /> : <p className="mt-2 text-dust">No weather yet. This day hasn't happened.</p>)}
+          <button type="button" className="quiet mt-3 text-sm" onClick={() => setState({ pin: null })}>Clear</button>
+        </div>
+      )}
+      <p>{body.about}</p>
+      <dl className="facts mt-5">
+        {body.facts?.map(([name, value]) => <div key={name} className="contents"><dt>{name}</dt><dd>{value}</dd></div>)}
+        {body.launched && <><dt>Launched</dt><dd>{formatDay(body.launched)}</dd></>}
+        {here && fromEarth != null && fromEarth > 0 && <><dt>{body.kind === 'satellite' ? 'Above the ground' : 'From Earth'}</dt><dd>{distanceText(body.kind === 'satellite' ? fromEarth - 6371 : fromEarth)}{fromEarth > 1e6 && <span className="block text-sm text-dust">{lightText(fromEarth)} at the speed of light</span>}</dd></>}
+        {here && fromSun != null && fromSun > 1e7 && <><dt>From the Sun</dt><dd>{fromSun < 1.5 * AU ? distanceText(fromSun) : `${round(fromSun / AU, fromSun > 5 * AU ? 1 : 2)} times Earth's distance`}</dd></>}
+      </dl>
+      {id === 'earth' && <EarthPart {...props} />}
+      {id === 'sun' && <SunPart {...props} />}
+      {id === 'mars' && (
+        <>
+          <Heading>From the rovers that day</Heading>
+          {ready(data.mars) ? (
+            <ul className="grid grid-cols-2 gap-1.5">
+              {data.mars.data.slice(0, 10).map((p) => (
+                <li key={p.url} className="bg-raised"><a href={p.url} target="_blank" rel="noreferrer"><img src={p.url} alt={`${p.rover}, ${p.camera} camera, Mars day ${p.sol}`} loading="lazy" className="aspect-square w-full object-cover" /></a><p className="px-2 py-1 text-sm text-dust">{p.rover}, day {round(p.sol)}</p></li>
+              ))}
+            </ul>
+          ) : <p className="text-dust">{data.mars.status === 'loading' ? 'Asking for photos…' : 'reason' in data.mars ? data.mars.reason : ''}</p>}
+        </>
+      )}
+      {body.mapNote && <p className="mt-4 text-sm text-dust">{body.mapNote}</p>}
+      {body.kind === 'craft' && !body.model && <p className="mt-4 text-sm text-dust">Shown as a simple stand-in, not its real shape.</p>}
+      {body.kind === 'satellite' && !body.model && <p className="mt-4 text-sm text-dust">Its path is real. The shape is a simple stand-in.</p>}
+      {body.kind === 'craft' && span && <p className="mt-4 text-sm text-dust">Its path is on record from {formatDay(new Date(span.from).toISOString().slice(0, 10))} to {formatDay(new Date(span.to).toISOString().slice(0, 10))}.</p>}
+      {body.best && body.best !== day && !history.some((m) => m.day === body.best) && <button type="button" className="quiet mt-3" onClick={() => onDay(body.best!)}>Go to its big day, {formatDay(body.best)}</button>}
+      {history.length > 0 && (
+        <>
+          <Heading>Days worth seeing</Heading>
+          <ul className="space-y-2 text-[0.95rem]">
+            {history.slice(0, 14).map((m) => <li key={m.day + m.title}><button type="button" className="quiet text-left" onClick={() => onDay(m.day)}>{m.title}</button> <span className="text-dust">{m.day.slice(0, 4)}</span></li>)}
+          </ul>
+        </>
+      )}
+      {nearby.length > 0 && (
+        <>
+          <Heading>Close by</Heading>
+          <ul className="flex flex-wrap gap-x-5 gap-y-1">
+            {nearby.map((n) => <li key={n}><button type="button" className="quiet" onClick={() => onSelect(n)}>{space?.known(n)?.name}</button></li>)}
+          </ul>
+        </>
+      )}
+      {body.photos && <Gallery query={body.photos} />}
+    </>
+  )
+}

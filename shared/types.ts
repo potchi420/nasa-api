@@ -19,6 +19,9 @@ export interface Asteroid {
   missLunar: number
   speedKms: number
   hazardous: boolean
+  /** Moment of the closest approach, ms since 1970. */
+  time: number
+  orbit: Orbit | null
 }
 export interface Fireball {
   time: string
@@ -31,4 +34,24 @@ export interface Fireball {
 export interface SunActivity {
   flares: { peak: string; classType: string }[]
   storms: { start: string; maxKp: number }[]
+  /** Clouds of gas thrown off by the Sun, with the fastest speed measured that day. */
+  eruptions: { count: number; fastestKms: number }
 }
+/** An orbit around the Sun: AU, degrees, and a Julian day for the mean anomaly. */
+export interface Orbit { a: number; e: number; i: number; node: number; peri: number; mean: number; epoch: number }
+export interface EarthEvent {
+  title: string
+  kind: string
+  lat: number
+  lon: number
+  time: string
+  link: string
+}
+export interface RoverPhoto { rover: string; url: string; camera: string; sol: number }
+export interface EpicPhoto { url: string; time: string; lat: number; lon: number }
+/** Earth-fixed positions in km, `x, y, z` repeating every `stepMin` minutes from the start of the day. */
+export interface SatelliteTrack { id: string; stepMin: number; km: number[] }
+export interface Discovery { name: string; diameterKm: number | null; kind: string; years: number }
+export interface Weather { mean: number; max: number; min: number; rainMm: number; windMs: number; cloud: number | null }
+export interface Flyby { name: string; time: string; lunar: number; speedKms: number; h: number }
+export interface Study { title: string; summary: string; url: string }

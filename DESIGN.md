@@ -2,10 +2,11 @@
 
 **Scene:** a phone at arm's length in a dim room. The ground is space itself, so the page is dark because its subject is.
 
-**Signature:** light from things that recede is stretched. The big date is set in Anybody, whose width axis stretches with the speed of time while the years rewind, then settles when you arrive.
+**Signature:** the date is set in Anybody, whose width axis stretches with the speed of time. It settles when time slows down.
 
-- **Type:** Anybody (display, width 50 to 150), Hanken Grotesk (text). Both self-hosted.
-- **Colour:** `--ink #07080f` ground, `--moon #e9e6dc` text, `--dust #a9a8b3` secondary text, `--sun #ffb43a` for the one thing to act on and for the Sun.
-- **Motion:** scroll drives one camera. Nothing else on the page animates by itself except the slow drift of the home view.
-- **Reduced motion:** no smooth scrolling or rewind; the camera cuts between still views.
-- **Avoid:** cards, kickers above headings, glows on interface elements, fake instrument readouts.
+- **Layout:** the view fills the screen. One panel at a time, on the right on a laptop and in the lower half on a phone. The time bar is always at the bottom. The 3D subject is framed in the space the panel leaves free.
+- **Type:** Anybody (display), Hanken Grotesk (text). Both self-hosted.
+- **Colour:** `--ink #07080f` ground, `deep #0d0f1a` panels, `raised #191c2b` fields, `--moon #e9e6dc` text, `--dust #a9a8b3` secondary text, `--sun #ffb43a` for the one thing to act on, what is switched on, and what you are looking at.
+- **Motion:** the camera flies one curved path between places. Time is the only other thing that moves.
+- **Reduced motion:** the camera cuts instead of flying, and dates change at once.
+- **Avoid:** cards inside panels, kickers above headings, glows on interface elements, fake instrument readouts.

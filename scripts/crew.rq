@@ -1,0 +1,4 @@
+SELECT ?m ?mLabel ?launch ?land (GROUP_CONCAT(DISTINCT ?n;separator="|") AS ?crew) WHERE {
+ ?m wdt:P1029 ?p ; wdt:P619 ?launch . ?p wdt:P31 wd:Q5 ; rdfs:label ?n . FILTER(LANG(?n)="en")
+ OPTIONAL { ?m wdt:P620 ?land } FILTER(YEAR(?launch)>1960 && YEAR(?launch)<2027)
+ SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } GROUP BY ?m ?mLabel ?launch ?land ORDER BY ?launch

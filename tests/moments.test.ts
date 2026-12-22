@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest'
+import { LOADING, type DayData } from '../src/day/data'
+import { buildMoments, daylightAt, tourOf } from '../src/day/moments'
+import { MILESTONES } from '../src/day/milestones'
+import { overlayFor } from '../src/day/images'
+import { BODY } from '../src/space/bodies'
+import { isRealDay } from '../shared/dates'
+
+const none = { flights: [], spacewalks: [], planets: [] }
+const asteroid = { name: '2000 AA', diameterMinM: 10, diameterMaxM: 20, missKm: 100_000, missLunar: 0.3, speedKms: 9, hazardous: false, time: Date.parse('1998-07-14T04:00:00Z'), orbit: null }
+
+describe('moments', () => {
+  it('leads with history when there is some', () => {
+    expect(buildMoments('1969-07-20', LOADING, none, '2026-12-22')[0].title).toBe('People land on the Moon')
+  })
+  it('always has something to show for an ordinary day', () => {
+    const list = buildMoments('1931-05-05', LOADING, none, '2026-12-22')
+    expect(list.length).toBeGreaterThanOrEqual(2)
+    expect(list.every((m) => m.title && m.text && BODY.has(m.focus))).toBe(true)
+  })
+  it('ranks a very close asteroid above routine facts', () => {
+    const data = { ...LOADING, asteroids: { status: 'exact', day: '1998-07-14', data: [asteroid] } } as DayData
+    expect(buildMoments('1998-07-14', data, none, '2026-12-22')[0]).toMatchObject({ id: 'flyby', focus: 'flyby:2000 AA' })
+  })
+  it('ignores a fireball from another day', () => {
+    const fire = { time: '1998-08-30T00:20:12Z', lat: 1, lon: 1, energyKt: 50, altitudeKm: null, daysAway: 47 }
+    const data = { ...LOADING, fireball: { status: 'nearby', day: '1998-08-30', data: fire } } as DayData
+    expect(buildMoments('1998-07-14', data, none, '2026-12-22').some((m) => m.id === 'fireball')).toBe(false)
+  })
+  it('says who was up there and finds the star for an age', () => {
+    const extra = { flights: [{ t: 'STS-1', d: '1981-04-12', e: '1981-04-14', c: ['John Young', 'Robert Crippen'] }], spacewalks: [], planets: [{ t: 'X b', star: 'X', ly: 45.6, d: '2001', r: null, p: null }] }
+    const list = buildMoments('1981-04-13', LOADING, extra, '2026-12-22')
+    expect(list.find((m) => m.id === 'crew')?.title).toBe('At least 2 people were in space')
+    expect(list.find((m) => m.id === 'star')?.title).toContain('X')
+  })
+  it('does not describe the future as if it had happened', () => {
+    expect(buildMoments('2031-03-03', LOADING, none, '2026-12-22').filter((m) => m.id !== 'also')).toEqual([])
+  })
+  it('keeps the biggest stop first and does not repeat a stop', () => {
+    const list = buildMoments('1998-07-14', LOADING, none, '2026-12-22'), tour = tourOf(list)
+    expect(tour[0]).toBe(list[0])
+    expect(new Set(tour.map((m) => m.id)).size).toBe(tour.length)
+  })
+  it('puts a place in daylight', () => {
+    expect(new Date(daylightAt('2020-01-05', 121)).getUTCHours()).toBe(3)
+    expect(new Date(daylightAt('2020-01-05', -90)).getUTCHours()).toBe(18)
+  })
+  it('has real dates and places for every milestone', () => {
+    for (const m of MILESTONES) { expect(isRealDay(m.day), m.day).toBe(true); expect(BODY.has(m.focus), m.focus).toBe(true) }
+  })
+  it('picks the overlay that covers the date', () => {
+    expect(overlayFor('sea', '1998-07-14')?.layer).toContain('AVHRR')
+    expect(overlayFor('sea', '2020-01-05')?.layer).toContain('MUR')
+    expect(overlayFor('fires', '1998-07-14')).toBeUndefined()
+  })
+})

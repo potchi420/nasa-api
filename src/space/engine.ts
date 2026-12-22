@@ -1,0 +1,833 @@
+import {
+  AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, Mesh, PerspectiveCamera, Points,
+  Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, BackSide, LinearFilter,
+} from 'three'
+import type { Asteroid, SatelliteTrack } from '../../shared/types'
+import { SATELLITES } from '../../shared/satellites'
+import { today } from '../../shared/dates'
+import { BODIES, BODY, type Body } from './bodies'
+import {
+  add, AU, axesAt, cross, DAY_MS, dot, fromEquator, J2000, latLon, length, lockedAxes, mix, moonAt, MOON_PERIOD, passAt, passOf, planetAt, PLANETS,
+  scale, sub, surfacePoint, unit, type Axes, type Pass, type Vec,
+} from './ephemeris'
+import { loadMap, makeGlobe, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
+import { loadPaths, pathAt, pathSpan } from './paths'
+import { BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX } from './shaders'
+import { FIRST_TIME, getState, LAST_TIME, momentOf, reducedMotion, setState, type Pin } from './store'
+import { Orbit, Path } from './trails'
+
+const FOV = 40
+const HALF_TAN = Math.tan((FOV * Math.PI) / 360)
+const FARTHEST = 6e10
+const RANK: Record<Body['kind'], number> = { star: 0, planet: 1, dwarf: 3, moon: 4, comet: 5, craft: 6, asteroid: 7, flyby: 8, satellite: 9 }
+/** How far a planet's own gravity rules, in km: inside it a craft's path is drawn around the planet. */
+const REACH: Record<string, number> = { mercury: 2e5, venus: 1e6, earth: 2.2e6, mars: 1e6, jupiter: 3e7, saturn: 3e7, uranus: 2e7, neptune: 2e7, pluto: 3e6 }
+
+interface Node {
+  body: Body
+  globe: Globe | null
+  at: Vec
+  /** On the current date, does it exist and do we know where it is? */
+  here: boolean
+  axes: Axes | null
+  move(time: number): Vec | null
+  px: number
+  x: number
+  y: number
+  front: boolean
+  rel: Vec
+  label: HTMLButtonElement
+  shown: boolean
+  orbit?: Orbit
+  path?: Path
+}
+interface Flight {
+  from: Vec; fromNode: string; to: string; start: number; duration: number
+  r0: number; r1: number; w0: number; w1: number; span: number; length: number
+  yaw0: number; yaw1: number; pitch0: number; pitch1: number
+}
+export interface Aim { distance?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean }
+
+const RHO = 1.35
+const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x))
+const smooth = (lo: number, hi: number, x: number) => { const t = clamp((x - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t) }
+
+export class Space {
+  time = Date.now()
+  onFrame: ((time: number, speed: number) => void) | null = null
+  onSurface: ((body: string, lat: number, lon: number) => void) | null = null
+  onSelect: ((id: string) => void) | null = null
+  onPin: ((pin: Pin) => void) | null = null
+
+  private renderer: WebGLRenderer
+  private scene = new Scene()
+  private camera = new PerspectiveCamera(FOV, 1, 0.0001, 1e12)
+  private light = new DirectionalLight('#fff6e8', 3.4)
+  private nodes = new Map<string, Node>()
+  private pins: { pin: Pin; el: HTMLButtonElement }[] = []
+  private dots: Points<BufferGeometry, ShaderMaterial>
+  private belt: Points<BufferGeometry, ShaderMaterial> | null = null
+  private distance = 9e7
+  private goal = 9e7
+  private yaw = 0.6
+  private pitch = 0.25
+  private spin = [0, 0]
+  private anchor: Vec = [0, 0, 0]
+  private flight: Flight | null = null
+  private warp: { from: number; to: number; start: number; duration: number; then?: () => void } | null = null
+  private insets = { right: 0, bottom: 0, x: 0, y: 0 }
+  private size = [1, 1]
+  private dpr = Math.min(window.devicePixelRatio, 1.75)
+  private last = performance.now()
+  private slow = 0
+  private touched = 0
+  private dirty = true
+  private frame = 0
+  private tick = 0
+  private stopped = false
+  private pointers = new Map<number, [number, number]>()
+  private pinch = 0
+  private moved = 0
+  private abort = new AbortController()
+  private observer: ResizeObserver
+  private speed = 0
+
+  constructor(private canvas: HTMLCanvasElement, private labels: HTMLElement) {
+    this.renderer = new WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' })
+    this.renderer.setClearColor('#07080f')
+    prepare(this.renderer.capabilities.getMaxAnisotropy(), () => { this.dirty = true })
+    this.scene.add(this.light, this.light.target, new AmbientLight('#a9b6dc', 0.42))
+    this.addSky()
+    for (const body of BODIES) this.addNode(body, this.mover(body))
+    const max = 120
+    const geometry = new BufferGeometry()
+    for (const [name, size] of [['position', 3], ['aColor', 3], ['aSize', 1]] as const)
+      geometry.setAttribute(name, new BufferAttribute(new Float32Array(max * size), size).setUsage(DynamicDrawUsage))
+    this.dots = new Points(geometry, new ShaderMaterial({ vertexShader: DOT_VERTEX, fragmentShader: DOT_FRAGMENT, transparent: true, depthWrite: false, uniforms: { uDpr: { value: this.dpr } } }))
+    this.dots.frustumCulled = false
+    this.scene.add(this.dots)
+    this.listen()
+    this.observer = new ResizeObserver(() => this.resize())
+    this.observer.observe(canvas.parentElement!)
+    this.resize()
+  }
+
+  async start(day: string, focus: string) {
+    await loadPaths()
+    this.time = momentOf(day)
+    this.place()
+    const node = this.nodes.get(focus)?.here ? focus : 'earth'
+    this.flyTo(node, { instant: true })
+    setState({ ready: true })
+    void this.addBelt()
+    if (!this.stopped) this.frame = requestAnimationFrame(this.loop)
+  }
+
+  dispose() {
+    this.stopped = true
+    cancelAnimationFrame(this.frame)
+    this.abort.abort()
+    this.observer.disconnect()
+    this.labels.replaceChildren()
+    this.renderer.dispose()
+  }
+
+  // ---- What is in space ----
+
+  private mover(body: Body): (time: number) => Vec | null {
+    if (body.id === 'sun') return () => [0, 0, 0]
+    if (PLANETS[body.id]) return (t) => planetAt(body.id, t)
+    if (body.parent) return (t) => add(this.nodes.get(body.parent!)!.at, moonAt(body.id, t))
+    return (t) => pathAt(body.id, t)
+  }
+
+  private addNode(body: Body, move: Node['move']): Node {
+    const label = document.createElement('button')
+    label.type = 'button'
+    label.tabIndex = -1
+    label.className = `tag tag-${body.kind}`
+    label.textContent = body.name
+    label.style.setProperty('--c', body.color)
+    label.addEventListener('click', () => this.onSelect?.(body.id))
+    this.labels.append(label)
+    const node: Node = { body, globe: null, at: [0, 0, 0], here: false, axes: null, move, px: 0, x: 0, y: 0, front: false, rel: [0, 0, 0], label, shown: false }
+    const planet = PLANETS[body.id]
+    if (planet) node.orbit = new Orbit(body.color, planet.period, (t) => planetAt(body.id, t), 400, planet.period / 3)
+    else if (body.kind === 'moon') node.orbit = new Orbit(body.color, MOON_PERIOD[body.id], (t) => moonAt(body.id, t), 160, body.id === 'moon' ? 14 : 400)
+    if (node.orbit) this.scene.add(node.orbit.line)
+    this.nodes.set(body.id, node)
+    return node
+  }
+
+  private removeNode(id: string) {
+    const node = this.nodes.get(id)
+    if (!node) return
+    if (node.globe) this.scene.remove(node.globe.root)
+    if (node.path) { this.scene.remove(node.path.line); node.path.dispose() }
+    node.label.remove()
+    this.nodes.delete(id)
+  }
+
+  /** Satellites and passing asteroids exist only for the day they were loaded for. */
+  /** Satellites and passing asteroids that are there on this day only. */
+  get visitors(): Body[] { return [...this.nodes.values()].map((n) => n.body).filter((b) => b.kind === 'satellite' || b.kind === 'flyby') }
+
+  setVisitors(day: string, satellites: SatelliteTrack[], asteroids: Asteroid[]) {
+    const keep = getState().focus
+    const start = Date.parse(`${day}T00:00:00Z`)
+    for (const node of [...this.nodes.values()]) if (node.body.kind === 'satellite' || node.body.kind === 'flyby') this.removeNode(node.body.id)
+    const earth = this.nodes.get('earth')!
+    for (const track of satellites) {
+      const info = SATELLITES.find((s) => s.id === track.id)
+      if (!info) continue
+      const body: Body = { ...info, kind: 'satellite', parent: 'earth', radiusKm: info.sizeM / 2000, color: '#a9c7ff', photos: info.name }
+      const relative = (t: number): Vec | null => {
+        const ground = this.alongTrack(track, (t - start) / 60_000)
+        if (!ground) return null
+        const e = axesAt('earth', t), [x, y, z] = ground
+        return [e.prime[0] * x + e.east[0] * y + e.north[0] * z, e.prime[1] * x + e.east[1] * y + e.north[1] * z, e.prime[2] * x + e.east[2] * y + e.north[2] * z]
+      }
+      const node = this.addNode(body, (t) => { const r = relative(t); return r && add(earth.at, r) })
+      const points: Vec[] = [], times: number[] = []
+      const step = track.stepMin === 4 ? 2 : 6
+      for (let m = 0; m <= 1440; m += step) { const p = relative(start + m * 60_000); if (p) { points.push(p); times.push(start + m * 60_000) } }
+      node.path = new Path(points, times, start, body.color, track.stepMin === 4 ? 0.035 : 0.4, 0)
+      this.scene.add(node.path.line)
+    }
+    for (const a of asteroids.slice(0, 14)) {
+      const pass: Pass = passOf(a)
+      const size = Math.round((a.diameterMinM + a.diameterMaxM) / 2)
+      const body: Body = {
+        id: `flyby:${a.name}`, name: a.name, kind: 'flyby', parent: 'earth', radiusKm: size / 2000, color: a.hazardous ? '#ff9d6b' : '#d8b98f',
+        about: `An asteroid roughly ${a.diameterMinM} to ${a.diameterMaxM} metres wide that flew past Earth.`,
+        mapNote: "Its distance, time and speed are NASA's figures. The direction is worked out from its orbit and is approximate, and the rock itself is imagined.",
+        facts: [['Missed Earth by', `${a.missKm.toLocaleString('en')} km`], ['In Moon distances', String(a.missLunar)], ['Speed', `${a.speedKms} km/s`]],
+      }
+      const node = this.addNode(body, (t) => (Math.abs(t - a.time) < 2.5 * DAY_MS ? add(earth.at, passAt(pass, t)) : null))
+      const points: Vec[] = [], times: number[] = []
+      for (let h = -48; h <= 48; h += 4) { const t = a.time + h * 3_600_000; points.push(passAt(pass, t)); times.push(t) }
+      node.path = new Path(points, times, start, body.color, 0.8, 0.14)
+      this.scene.add(node.path.line)
+    }
+    this.place()
+    if (!this.nodes.has(keep)) this.onSelect?.('earth')
+    this.dirty = true
+  }
+
+  private alongTrack(track: SatelliteTrack, minute: number): Vec | null {
+    const last = track.km.length / 3 - 1
+    const i = Math.floor(minute / track.stepMin)
+    if (i < 0 || i >= last) return null
+    const f = minute / track.stepMin - i
+    const p = (k: number, axis: number) => track.km[clamp(k, 0, last) * 3 + axis]
+    // Catmull-Rom keeps the curve round between the sparse samples.
+    return [0, 1, 2].map((axis) => {
+      const a = p(i - 1, axis), b = p(i, axis), c = p(i + 1, axis), d = p(i + 2, axis)
+      return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+    }) as Vec
+  }
+
+  setEarthPhoto(image: HTMLImageElement | null) { (this.globeOf('earth') as EarthGlobe).photo(image) }
+  setEarthOverlay(image: HTMLImageElement | null) { (this.globeOf('earth') as EarthGlobe).overlay(image) }
+  setSunPhoto(image: HTMLImageElement | null) { (this.globeOf('sun') as SunGlobe).photo(image) }
+  private globeOf(id: string): Globe {
+    const node = this.nodes.get(id)!
+    if (!node.globe) { node.globe = makeGlobe(node.body); this.scene.add(node.globe.root) }
+    return node.globe
+  }
+
+  setPins(pins: Pin[]) {
+    this.pins.forEach((p) => p.el.remove())
+    this.pins = pins.map((pin) => {
+      const el = document.createElement('button')
+      el.type = 'button'
+      el.tabIndex = -1
+      el.className = `pin pin-${pin.kind}`
+      el.append(Object.assign(document.createElement('span'), { textContent: pin.label }))
+      el.addEventListener('click', () => this.onPin?.(pin))
+      this.labels.append(el)
+      return { pin, el }
+    })
+    this.dirty = true
+  }
+
+  private addSky() {
+    const sky = new Mesh(new SphereGeometry(1000, 32, 16), new ShaderMaterial({
+      vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, side: BackSide, depthTest: false, depthWrite: false, uniforms: { uMap: { value: null as Texture | null } },
+    }))
+    sky.renderOrder = -10
+    sky.frustumCulled = false
+    sky.visible = false
+    this.scene.add(sky)
+    loadMap('/textures/milky-way.jpg', (t) => {
+      t.generateMipmaps = false
+      t.minFilter = LinearFilter
+      sky.material.uniforms.uMap.value = t
+      sky.visible = true
+    })
+    void fetch('/data/stars.bin').then((r) => r.arrayBuffer()).then((buffer) => {
+      const view = new DataView(buffer), count = buffer.byteLength / 6
+      const at = new Float32Array(count * 3), colors = new Float32Array(count * 3), sizes = new Float32Array(count)
+      const blue = new Color('#bcd0ff'), white = new Color('#fff8ef'), orange = new Color('#ffbd85'), c = new Color()
+      for (let i = 0; i < count; i++) {
+        const ra = (view.getUint16(i * 6, true) / 65535) * Math.PI * 2, dec = (view.getInt16(i * 6 + 2, true) / 32767) * (Math.PI / 2)
+        const mag = view.getUint8(i * 6 + 4) / 25 - 2, bv = view.getInt8(i * 6 + 5) / 50
+        at.set(fromEquator(Math.cos(dec) * Math.cos(ra), Math.cos(dec) * Math.sin(ra), Math.sin(dec), 900), i * 3)
+        const bright = clamp(10 ** (-0.17 * (mag - 2.2)), 0.2, 1.4)
+        if (bv < 0.5) c.lerpColors(blue, white, clamp((bv + 0.2) / 0.7, 0, 1)); else c.lerpColors(white, orange, clamp((bv - 0.5) / 1.1, 0, 1))
+        colors.set([c.r * bright, c.g * bright, c.b * bright], i * 3)
+        sizes[i] = clamp(5.4 - mag * 0.55, 2, 6)
+      }
+      const geometry = new BufferGeometry()
+      geometry.setAttribute('position', new BufferAttribute(at, 3))
+      geometry.setAttribute('aColor', new BufferAttribute(colors, 3))
+      geometry.setAttribute('aSize', new BufferAttribute(sizes, 1))
+      const stars = new Points(geometry, new ShaderMaterial({
+        vertexShader: STAR_VERTEX, fragmentShader: STAR_FRAGMENT, depthTest: false, depthWrite: false, blending: AdditiveBlending, uniforms: { uDpr: { value: this.dpr } },
+      }))
+      stars.renderOrder = -9
+      stars.frustumCulled = false
+      this.scene.add(stars)
+      this.dirty = true
+    }).catch(() => {})
+  }
+
+  private async addBelt() {
+    try {
+      const floats = new Float32Array(await (await fetch('/data/belt.bin')).arrayBuffer())
+      const count = floats.length / 7
+      const orbit = new Float32Array(count * 4), turn = new Float32Array(count * 3)
+      for (let i = 0; i < count; i++) {
+        const [a, e, inc, node, peri, m0, group] = floats.subarray(i * 7, i * 7 + 7)
+        orbit.set([a, e, inc, node], i * 4)
+        turn.set([m0, peri, group], i * 3)
+      }
+      const geometry = new BufferGeometry()
+      geometry.setAttribute('position', new BufferAttribute(new Float32Array(count * 3), 3))
+      geometry.setAttribute('aOrbit', new BufferAttribute(orbit, 4))
+      geometry.setAttribute('aTurn', new BufferAttribute(turn, 3))
+      this.belt = new Points(geometry, new ShaderMaterial({
+        vertexShader: BELT_VERTEX, fragmentShader: BELT_FRAGMENT, transparent: true, depthWrite: false,
+        uniforms: { uDays: { value: 0 }, uDpr: { value: this.dpr }, uAlpha: { value: 0 }, uSunAt: { value: new Vector3() } },
+      }))
+      this.belt.frustumCulled = false
+      this.scene.add(this.belt)
+      this.dirty = true
+    } catch { /* The belt is decoration; everything else still works. */ }
+  }
+
+  // ---- Moving around ----
+
+  exists = (id: string) => this.nodes.get(id)?.here ?? false
+  known = (id: string) => this.nodes.get(id)?.body ?? BODY.get(id)
+  /** The days a craft, comet or asteroid has a recorded path for. */
+  span = (id: string) => pathSpan(id)
+  distanceBetween(a: string, b: string): number | null {
+    const x = this.nodes.get(a), y = this.nodes.get(b)
+    return x?.here && y?.here ? length(sub(x.at, y.at)) : null
+  }
+  /** The planet a craft is close enough to for its gravity to matter. */
+  host(id: string): string | null {
+    const node = this.nodes.get(id)
+    if (!node) return null
+    if (node.body.parent) return node.body.parent
+    if (node.body.kind !== 'craft') return null
+    for (const planet in REACH) if (length(sub(node.at, this.nodes.get(planet)!.at)) < REACH[planet]) return planet
+    return null
+  }
+
+  /** Space taken up by panels, in px. Negative values push the subject the other way. */
+  setInsets(right: number, bottom: number, snap = false) {
+    const body = this.nodes.get(getState().focus)?.body
+    const framed = body && Math.abs(this.goal / this.framing(body) - 1) < 0.02
+    Object.assign(this.insets, { right, bottom }, snap ? { x: right, y: bottom } : {})
+    if (framed && !this.flight) this.goal = this.framing(body)
+    this.touch()
+  }
+
+  private smallest(body: Body) { return body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
+
+  private framing(body: Body): number {
+    const [w, h] = this.size
+    const high = h - Math.abs(this.insets.bottom)
+    const room = Math.min(high, w - Math.abs(this.insets.right)) / h
+    if (body.kind === 'comet') {
+      // Near the Sun a comet is all tail, so stand back far enough to see it.
+      const long = tailKm(length(this.nodes.get(body.id)!.at))
+      if (long) return (long * 0.75) / HALF_TAN / clamp(room, 0.25, 1)
+    }
+    const radius = body.id === 'saturn' ? 137_000 : body.sizeM ? body.sizeM / 2000 : body.radiusKm
+    return (radius / HALF_TAN / clamp(room, 0.25, 1)) * (body.id === 'saturn' ? 1.25 : 1.45)
+  }
+
+  flyTo(id: string, aim: Aim = {}) {
+    const node = this.nodes.get(id)
+    if (!node?.here) return
+    const w1 = clamp(aim.distance ?? this.framing(node.body), this.smallest(node.body), FARTHEST)
+    const view = this.bestView(node, aim)
+    const yaw1 = Math.atan2(view[0], view[2]), pitch1 = clamp(Math.asin(view[1]), -1.45, 1.45)
+    const settle = () => { this.distance = this.goal = w1; this.yaw = yaw1; this.pitch = pitch1; this.anchor = node.at; this.flight = null }
+    setState({ focus: id })
+    this.spin = [0, 0]
+    this.touch()
+    if (aim.instant || reducedMotion()) return settle()
+    // Van Wijk's zoom path: pull back, cross, and dive in, at a steady apparent speed whatever the scale.
+    const w0 = this.distance, span = Math.max(length(sub(node.at, this.anchor)), w1 * 1e-6)
+    const r = (w: number, sign: 1 | -1) => -Math.asinh((w1 * w1 - w0 * w0 + sign * RHO ** 4 * span * span) / (2 * w * RHO * RHO * span))
+    let r0 = r(w0, 1), r1 = r(w1, -1), long = (r1 - r0) / RHO
+    if (!Number.isFinite(long) || span < Math.min(w0, w1) * 1e-3) { r0 = NaN; r1 = NaN; long = Math.abs(Math.log(w1 / w0)) / RHO }
+    let turn = yaw1 - this.yaw
+    turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI
+    this.flight = {
+      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: performance.now(), duration: clamp(900 + long * 170, 1100, 4600),
+      r0, r1, w0, w1, span, length: long, yaw0: this.yaw, yaw1: this.yaw + turn, pitch0: this.pitch, pitch1,
+    }
+  }
+
+  /** Looks at the sunlit side, with the parent planet in the background when there is one. */
+  private bestView(node: Node, aim: Aim): Vec {
+    if (aim.direction) return unit(aim.direction)
+    if (aim.lat !== undefined && node.axes) return unit(add(surfacePoint(node.axes, aim.lat, aim.lon!), [0, 0.12, 0]))
+    if (node.body.id === 'sun') return unit(add(unit(sub(this.nodes.get('earth')!.at, node.at)), [0, 0.02, 0]))
+    const sun = unit([-node.at[0], -node.at[1], -node.at[2]])
+    const side = unit(cross([0, 1, 0], sun))
+    if (node.body.kind === 'comet' && tailKm(length(node.at))) return unit([side[0], 0.35, side[2]])
+    const lit = unit([sun[0] + side[0] * 0.75, sun[1] + 0.28, sun[2] + side[2] * 0.75])
+    const host = this.host(node.body.id)
+    if (!host || node.body.kind === 'moon') return lit
+    const parent = this.nodes.get(host)!
+    const away = unit(sub(node.at, parent.at))
+    if (node.body.kind !== 'satellite' && parent.body.radiusKm / length(sub(node.at, parent.at)) < 0.008 && node.body.kind !== 'flyby') return lit
+    const tilt = unit(cross(away, sun))
+    // Low satellites: look along the horizon, so both the ground and the sky are in view.
+    if (node.body.kind === 'satellite') {
+      const level = unit(sub(sun, scale(away, dot(sun, away))))
+      return unit(add(add(scale(away, 0.36), scale(tilt, 0.72)), scale(level, 0.5)))
+    }
+    return unit([away[0] + tilt[0] * 0.3 + sun[0] * 0.25, away[1] + tilt[1] * 0.3 + sun[1] * 0.25, away[2] + tilt[2] * 0.3 + sun[2] * 0.25])
+  }
+
+  zoom(factor: number) {
+    const body = this.nodes.get(getState().focus)!.body
+    this.goal = clamp(this.goal * factor, this.smallest(body), FARTHEST)
+    this.touch()
+  }
+  orbitBy(yaw: number, pitch: number) { this.spin[0] += yaw; this.spin[1] += pitch; this.touch() }
+
+  /** Runs time to another moment, fast enough to watch the planets whirl. */
+  goTo(time: number, then?: () => void) {
+    const to = clamp(time, FIRST_TIME, LAST_TIME)
+    this.touch()
+    const days = Math.abs(to - this.time) / DAY_MS
+    if (reducedMotion() || days < 0.5) { this.time = to; this.warp = null; this.place(); then?.(); return }
+    this.warp = { from: this.time, to, start: performance.now(), duration: clamp(500 + Math.log10(days + 1) * 330, 600, 1900), then }
+  }
+  /** Jumps without the ride, for dragging along the timeline. */
+  scrub(time: number) { this.time = clamp(time, FIRST_TIME, LAST_TIME); this.warp = null; this.touch() }
+  get warping() { return this.warp !== null }
+
+  snapshot(): HTMLCanvasElement { this.dirty = true; this.render(performance.now()); return this.canvas }
+
+  // ---- Every frame ----
+
+  private touch() { this.touched = performance.now(); this.dirty = true }
+
+  private place() {
+    for (const node of this.nodes.values()) {
+      const at = node.move(this.time)
+      node.here = at !== null
+      if (!at) continue
+      node.at = at
+    }
+    // Daily samples can cut the corner of a very low pass, so keep craft out of the clouds.
+    for (const node of this.nodes.values()) {
+      if (!node.here) continue
+      const { kind, parent, id } = node.body
+      if (kind === 'craft') for (const planet in REACH) {
+        const p = this.nodes.get(planet)!, off = sub(node.at, p.at), gap = length(off), low = p.body.radiusKm * 1.25
+        if (gap < low) { const u = unit(off); node.at = add(p.at, [u[0] * low, u[1] * low, u[2] * low]) }
+      }
+      node.axes = id === 'sun' || id === 'moon' || PLANETS[id] ? axesAt(id, this.time) : kind === 'moon' ? lockedAxes(id, sub(node.at, this.nodes.get(parent!)!.at)) : null
+    }
+  }
+
+  private loop = (now: number) => {
+    if (this.stopped) return
+    this.frame = requestAnimationFrame(this.loop)
+    const { playing, rate } = getState()
+    const lively = this.flight || this.warp || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1)
+    // At rest nothing moves faster than the hands of a clock, so half the frames are enough.
+    if (!lively && !this.dirty && now - this.last < (playing ? 32 : 250)) return
+    this.render(now, lively ? 1 : 0)
+  }
+
+  private render(now: number, lively = 0) {
+    const dt = Math.min(100, now - this.last)
+    if (lively && now - this.last < 200) {
+      this.slow = now - this.last > 25 ? this.slow + 1 : Math.max(0, this.slow - 0.5)
+      if (this.slow > 45 && this.dpr > 0.9) { this.dpr = Math.max(0.85, this.dpr - 0.25); this.slow = 0; this.resize() }
+    }
+    this.last = now
+    this.dirty = false
+    const before = this.time
+    const { playing, rate } = getState()
+    if (this.warp) {
+      const w = this.warp, f = clamp((now - w.start) / w.duration, 0, 1)
+      this.time = w.from + (w.to - w.from) * ease(f)
+      if (f === 1) { this.warp = null; this.time = w.to; this.place(); w.then?.() }
+    } else if (playing) {
+      this.time = clamp(this.time + dt * rate, FIRST_TIME, LAST_TIME)
+      if (this.time === FIRST_TIME || this.time === LAST_TIME) setState({ playing: false })
+    }
+    if (this.time !== before || !this.tick) this.place()
+    this.speed += ((dt ? Math.abs(this.time - before) / dt : 0) - this.speed) * 0.25
+
+    this.steer(now, dt)
+    const dir = this.direction()
+    const eye: Vec = [this.anchor[0] + dir[0] * this.distance, this.anchor[1] + dir[1] * this.distance, this.anchor[2] + dir[2] * this.distance]
+    this.insets.x += (this.insets.right - this.insets.x) * Math.min(1, dt * 0.008)
+    this.insets.y += (this.insets.bottom - this.insets.y) * Math.min(1, dt * 0.008)
+    if (Math.abs(this.insets.right - this.insets.x) + Math.abs(this.insets.bottom - this.insets.y) > 0.5) this.dirty = true
+    const [w, h] = this.size
+    this.camera.setViewOffset(w, h, this.insets.x / 2, this.insets.y / 2, w, h)
+    this.camera.lookAt(-dir[0], -dir[1], -dir[2])
+    this.camera.updateMatrixWorld()
+
+    this.draw(eye, now / 1000)
+    this.renderer.render(this.scene, this.camera)
+    this.onFrame?.(this.time, this.speed)
+    if (this.tick++ % 12 === 0) this.report()
+  }
+
+  private direction(): Vec { const c = Math.cos(this.pitch); return [Math.sin(this.yaw) * c, Math.sin(this.pitch), Math.cos(this.yaw) * c] }
+
+  private steer(now: number, dt: number) {
+    const target = this.nodes.get(getState().focus)
+    const f = this.flight
+    if (f && target) {
+      const e = clamp((now - f.start) / f.duration, 0, 1), s = ease(e) * f.length
+      let share: number
+      if (Number.isNaN(f.r0)) { share = ease(e); this.distance = f.w0 * (f.w1 / f.w0) ** ease(e) } else {
+        const c0 = Math.cosh(f.r0)
+        this.distance = (f.w0 * c0) / Math.cosh(RHO * s + f.r0)
+        share = clamp(((f.w0 / (RHO * RHO)) * (c0 * Math.tanh(RHO * s + f.r0) - Math.sinh(f.r0))) / f.span, 0, 1)
+      }
+      this.anchor = e === 1 ? target.at : mix(f.from, target.at, share)
+      this.yaw = f.yaw0 + (f.yaw1 - f.yaw0) * ease(e)
+      this.pitch = f.pitch0 + (f.pitch1 - f.pitch0) * ease(e)
+      if (e === 1) { this.distance = f.w1; this.flight = null }
+      this.goal = this.distance
+      return
+    }
+    if (!target?.here) {
+      // It landed, burned up or was not launched yet: stay put and hand over to the nearest big thing.
+      if (target && !this.warp) this.onSelect?.(target.body.parent ?? 'earth')
+      return
+    }
+    this.anchor = target.at
+    this.distance *= (this.goal / this.distance) ** Math.min(1, dt * 0.011)
+    if (Math.abs(this.goal / this.distance - 1) > 1e-3) this.touched = now
+    this.yaw += this.spin[0]
+    this.pitch = clamp(this.pitch + this.spin[1], -1.5, 1.5)
+    const keep = this.pointers.size ? 0 : 0.93 ** (dt / 16)
+    this.spin = Math.abs(this.spin[0]) + Math.abs(this.spin[1]) < 1e-5 ? [0, 0] : [this.spin[0] * keep, this.spin[1] * keep]
+  }
+
+  private point = new Vector3()
+  private project(rel: Vec): { x: number; y: number; front: boolean } {
+    const p = this.point.set(...rel).applyMatrix4(this.camera.matrixWorldInverse)
+    const front = p.z < 0
+    p.applyMatrix4(this.camera.projectionMatrix)
+    return { x: ((p.x + 1) / 2) * this.size[0], y: ((1 - p.y) / 2) * this.size[1], front }
+  }
+
+  private draw(eye: Vec, seconds: number) {
+    const { focus, orbits } = getState()
+    const earth = this.nodes.get('earth')!.at
+    const sunAt = sub([0, 0, 0], eye)
+    this.light.position.set(...unit(sub([0, 0, 0], this.anchor)))
+    const scale = this.size[1] / 2 / HALF_TAN
+    const position = this.dots.geometry.getAttribute('position') as BufferAttribute, color = this.dots.geometry.getAttribute('aColor') as BufferAttribute, size = this.dots.geometry.getAttribute('aSize') as BufferAttribute
+    let count = 0
+    const tint = new Color()
+    for (const node of this.nodes.values()) {
+      const { body } = node
+      if (!node.here) {
+        if (node.globe) node.globe.root.visible = false
+        if (node.orbit) node.orbit.line.visible = false
+        if (node.path) node.path.line.visible = false
+        node.front = false
+        continue
+      }
+      const rel = (node.rel = sub(node.at, eye))
+      const far = length(rel)
+      node.px = (body.radiusKm / far) * scale
+      Object.assign(node, this.project(rel))
+      const solid = node.px > 0.6 || body.id === 'sun' || (body.kind === 'comet' && node.px > 1e-9)
+      if (solid) {
+        const globe = this.globeOf(body.id)
+        globe.root.visible = true
+        const sunKm = length(node.at)
+        globe.update({ rel, sun: sunKm ? unit(sub([0, 0, 0], node.at)) : [0, 1, 0], axes: node.axes, px: node.px, seconds, toEarth: sub(earth, node.at), sunKm })
+      } else if (node.globe) node.globe.root.visible = false
+      const parent = body.parent ? this.nodes.get(body.parent)! : null
+      const apart = parent ? Math.hypot(node.x - parent.x, node.y - parent.y) : Infinity
+      if (node.px < 2.2 && body.id !== 'sun' && node.front && (apart > 5 || focus === body.id) && count < 120) {
+        const big = body.kind === 'planet'
+        // Pulled slightly towards the eye so a planet's own surface doesn't hide it.
+        position.setXYZ(count, rel[0], rel[1], rel[2])
+        tint.set(body.color)
+        const dim = big ? 1 : body.kind === 'moon' || body.kind === 'craft' ? 0.85 : 0.75
+        color.setXYZ(count, tint.r * dim, tint.g * dim, tint.b * dim)
+        size.setX(count++, big ? 5.5 : body.kind === 'satellite' ? 3.4 : 4)
+      }
+      if (node.orbit) {
+        const lap = parent ? length(sub(node.at, parent.at)) : length(node.at)
+        const near = smooth(body.radiusKm * 8, body.radiusKm * 60, far)
+        const outer = parent ? 1 - smooth(lap * 40, lap * 130, length(parent.rel)) : 1
+        node.orbit.update(this.time, parent ? parent.rel : sunAt, orbits ? near * outer * (parent ? 0.75 : 1) : 0)
+      }
+      if (node.path && parent) node.path.update(this.time, parent.rel, orbits || focus === body.id ? smooth(0.05, 3, far) * (focus === body.id ? 1 : 0.55) * (1 - smooth(3e7, 9e7, length(parent.rel))) : 0)
+    }
+    this.dots.geometry.setDrawRange(0, count)
+    position.needsUpdate = color.needsUpdate = size.needsUpdate = true
+    this.drawFlightPath(focus, eye)
+    if (this.belt) {
+      const u = this.belt.material.uniforms
+      u.uDays.value = (this.time - J2000) / DAY_MS
+      u.uSunAt.value.set(...sunAt)
+      u.uAlpha.value = 0.75 * smooth(3e7, 3e8, this.distance)
+      this.belt.visible = u.uAlpha.value > 0.01
+    }
+    this.placeLabels(focus)
+    this.placePins()
+  }
+
+  private route: { path: Path; id: string; host: string | null; from: number; to: number } | null = null
+
+  /** The focused craft, comet or asteroid shows where it has been and where it goes next. */
+  private drawFlightPath(focus: string, eye: Vec) {
+    const node = this.nodes.get(focus)
+    const span = node?.here ? pathSpan(focus) : null
+    const host = span ? this.host(focus) : null
+    const r = this.route
+    if (r && (r.id !== focus || r.host !== host || this.time < r.from || this.time > r.to || !span)) {
+      this.scene.remove(r.path.line)
+      r.path.dispose()
+      this.route = null
+    }
+    if (!span || !node) return
+    if (!this.route) {
+      const orbiter = node.body.kind !== 'craft'
+      const window = host ? (host === 'mercury' || host === 'earth' || host === 'venus' ? 12 : 60) * DAY_MS : orbiter ? 5 * 365 * DAY_MS : Infinity
+      const from = Math.max(span.from, this.time - window), to = Math.min(span.to, this.time + window)
+      const steps = 2400, points: Vec[] = [], times: number[] = []
+      for (let i = 0; i <= steps; i++) {
+        const t = from + ((to - from) * i) / steps, p = pathAt(focus, t)
+        if (!p) continue
+        points.push(host ? sub(p, planetAt(host, t)) : p)
+        times.push(t)
+      }
+      const path = new Path(points, times, this.time, node.body.color, host ? window / DAY_MS / 5 : 500, 0.12)
+      const slack = Number.isFinite(window) ? window * 0.6 : Infinity
+      this.route = { path, id: focus, host, from: this.time - slack, to: this.time + slack }
+      this.scene.add(path.line)
+    }
+    const at = host ? this.nodes.get(host)!.at : ([0, 0, 0] as Vec)
+    const reach = length(sub(node.at, at))
+    this.route.path.update(this.time, sub(at, eye), smooth(reach * 2e-5, reach * 2e-3, length(node.rel)))
+  }
+
+  private taken: number[][] = []
+  private placeLabels(focus: string) {
+    const on = getState().labels
+    const [w, h] = this.size
+    this.taken = []
+    const order = [...this.nodes.values()].filter((n) => n.here && n.front).sort((a, b) =>
+      Number(b.body.id === focus) - Number(a.body.id === focus) || RANK[a.body.kind] - RANK[b.body.kind] || b.body.radiusKm - a.body.radiusKm)
+    // Anything large enough hides the names behind it.
+    const walls = order.filter((n) => n.here && !n.body.sizeM && n.body.radiusKm / length(n.rel) > 0.015)
+    const covered = (node: Node) => {
+      const far = length(node.rel), line = unit(node.rel)
+      return walls.some((wall) => {
+        const along = dot(wall.rel, line)
+        return wall !== node && along > 0 && along < far && dot(wall.rel, wall.rel) - along * along < wall.body.radiusKm ** 2
+      })
+    }
+    for (const node of order) {
+      const { body } = node
+      const parent = body.parent ? this.nodes.get(body.parent)! : null
+      let show = on && node.x > -20 && node.x < w && node.y > 0 && node.y < h
+      if (show && parent) show = Math.hypot(node.x - parent.x, node.y - parent.y) > Math.max(20, parent.px * 1.02) || (body.id === focus)
+      if (show && parent && (body.kind === 'satellite' || body.kind === 'flyby')) show = length(parent.rel) < (body.kind === 'satellite' ? 9e5 : 6e7) || body.id === focus
+      if (show && covered(node)) show = false
+      if (show && node.px > 60) show = false
+      const lift = Math.max(7, node.px * 0.75 + 5)
+      const x = Math.round(node.x + lift), y = Math.round(node.y - 9)
+      if (show) {
+        const box = [x - 4, y, x + body.name.length * 7.6 + 6, y + 18]
+        if (this.taken.some((t) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) show = false
+        else this.taken.push(box)
+      }
+      this.move(node, node.label, show, x, y)
+      node.label.classList.toggle('on', body.id === focus)
+    }
+    for (const node of this.nodes.values()) if (!node.here || !node.front) this.move(node, node.label, false, 0, 0)
+  }
+  private move(node: { shown: boolean }, el: HTMLElement, show: boolean, x: number, y: number) {
+    if (show) el.style.transform = `translate(${x}px, ${y}px)`
+    if (show !== node.shown) { el.style.visibility = show ? 'visible' : 'hidden'; node.shown = show }
+  }
+
+  private placePins() {
+    const crowd: number[][] = []
+    for (const { pin, el } of this.pins) {
+      const node = this.nodes.get(pin.body)
+      let show = false, x = 0, y = 0, quiet = false
+      if (node?.here && node.axes && node.px > 45) {
+        const up = surfacePoint(node.axes, pin.lat, pin.lon)
+        const rel: Vec = [node.rel[0] + up[0] * node.body.radiusKm, node.rel[1] + up[1] * node.body.radiusKm, node.rel[2] + up[2] * node.body.radiusKm]
+        show = dot(up, rel) < -0.03 * length(rel)
+        const p = this.project(rel)
+        x = Math.round(p.x); y = Math.round(p.y)
+        show &&= p.front && x > 0 && y > 0 && x < this.size[0] && y < this.size[1]
+        if (show) { quiet = crowd.some((c) => Math.abs(c[1] - y) < 18 && x < c[0] + c[2] && x + pin.label.length * 7 > c[0]); if (!quiet) crowd.push([x, y, pin.label.length * 7 + 18]) }
+      }
+      el.style.visibility = show ? 'visible' : 'hidden'
+      if (show) { el.style.transform = `translate(${x}px, ${y}px)`; el.classList.toggle('quiet-pin', quiet) }
+    }
+  }
+
+  private report() {
+    const { focus, playing, rate } = getState()
+    const day = new Date(this.time).toISOString().slice(0, 10)
+    const target = this.nodes.get(focus)
+    const nearby = target ? [...this.nodes.values()]
+      .filter((n) => n.here && n !== target && n.body.kind !== 'flyby' && n.body.kind !== 'satellite')
+      .map((n) => ({ id: n.body.id, km: length(sub(n.at, target.at)) }))
+      // Out past the planets nothing is close by.
+      .filter((n) => focus === 'sun' || n.km < length(target.at) * 0.55)
+      .sort((a, b) => a.km - b.km).slice(0, 4).map((n) => n.id) : []
+    const same = nearby.join() === getState().nearby.join()
+    setState({
+      distance: this.distance, ...(same ? {} : { nearby }),
+      // Loading a day's data only makes sense once time slows down enough to look at it.
+      ...(this.warp || (playing && Math.abs(rate) > 90_000) ? {} : { day: day > '2034-12-31' ? '2034-12-31' : day }),
+    })
+  }
+
+  private resize() {
+    const box = this.canvas.parentElement!
+    this.size = [Math.max(1, box.clientWidth), Math.max(1, box.clientHeight)]
+    this.renderer.setPixelRatio(this.dpr)
+    this.renderer.setSize(this.size[0], this.size[1], false)
+    this.camera.aspect = this.size[0] / this.size[1]
+    this.camera.updateProjectionMatrix()
+    this.scene.traverse((o) => { const u = ((o as Points).material as ShaderMaterial | undefined)?.uniforms; if (u?.uDpr) u.uDpr.value = this.dpr })
+    this.dirty = true
+  }
+
+  // ---- Mouse, touch and keyboard ----
+
+  private pick(x: number, y: number): Node | null {
+    let best: Node | null = null, score = 18
+    for (const node of this.nodes.values()) {
+      if (!node.here || !node.front || !(node.shown || node.px > 3)) continue
+      const d = Math.hypot(node.x - x, node.y - y) - Math.min(node.px, 4)
+      if (d < score && node.px < 40) { score = d; best = node }
+    }
+    if (best) return best
+    let depth = Infinity
+    for (const node of this.nodes.values()) {
+      if (!node.here || !node.front || node.px < 4 || Math.hypot(node.x - x, node.y - y) > node.px) continue
+      const far = length(node.rel)
+      if (far < depth) { depth = far; best = node }
+    }
+    return best
+  }
+
+  private click(x: number, y: number) {
+    const node = this.pick(x, y)
+    if (!node) return
+    if (node.body.id !== getState().focus) return this.onSelect?.(node.body.id)
+    if (!node.axes) return
+    // Where on the globe was that? Follow the line of sight to the surface.
+    const [w, h] = this.size
+    this.point.set((x / w) * 2 - 1, 1 - (y / h) * 2, 0.5).applyMatrix4(this.camera.projectionMatrixInverse).applyMatrix4(this.camera.matrixWorld).normalize()
+    const ray: Vec = [this.point.x, this.point.y, this.point.z]
+    const b = dot(ray, node.rel), c = length(node.rel) ** 2 - node.body.radiusKm ** 2
+    if (b * b < c) return
+    const t = b - Math.sqrt(b * b - c)
+    const { lat, lon } = latLon(node.axes, sub([ray[0] * t, ray[1] * t, ray[2] * t], node.rel))
+    this.onSurface?.(node.body.id, lat, lon)
+  }
+
+  private listen() {
+    const { canvas } = this
+    const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, passive = true) =>
+      canvas.addEventListener(type, fn, { signal: this.abort.signal, passive })
+    const at = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
+    on('pointerdown', (e) => {
+      canvas.setPointerCapture(e.pointerId)
+      this.pointers.set(e.pointerId, at(e))
+      if (this.pointers.size === 1) this.moved = 0
+      this.pinch = 0
+      this.spin = [0, 0]
+      this.touch()
+    })
+    on('pointermove', (e) => {
+      const old = this.pointers.get(e.pointerId), now = at(e)
+      if (!old) { if (e.pointerType === 'mouse') canvas.style.cursor = this.pick(...now) ? 'pointer' : 'grab'; return }
+      this.pointers.set(e.pointerId, now)
+      this.moved += Math.hypot(now[0] - old[0], now[1] - old[1])
+      this.touch()
+      if (this.flight && this.moved > 6) { this.goal = this.distance; this.finishFlight() }
+      if (this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()], gap = Math.hypot(a[0] - b[0], a[1] - b[1])
+        if (this.pinch) this.zoom(this.pinch / gap)
+        this.pinch = gap
+        return
+      }
+      // Close to the ground a drag should move the surface under the finger, not spin the globe.
+      const node = this.nodes.get(getState().focus)
+      const pace = (node && !node.body.sizeM ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.06, 1) : 1) * 0.0052
+      const dx = -(now[0] - old[0]) * pace, dy = (now[1] - old[1]) * pace
+      this.yaw += dx
+      this.pitch = clamp(this.pitch + dy, -1.5, 1.5)
+      this.spin = [dx * 0.6, dy * 0.6]
+    })
+    const up = (e: PointerEvent) => {
+      if (!this.pointers.delete(e.pointerId)) return
+      this.pinch = 0
+      if (e.type === 'pointerup' && this.moved < 6 && !this.pointers.size) { this.spin = [0, 0]; this.click(...at(e)) }
+      this.touch()
+    }
+    on('pointerup', up)
+    on('pointercancel', up)
+    on('wheel', (e) => {
+      e.preventDefault()
+      if (this.flight) return
+      this.zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? 30 : 1), -240, 240) * 0.0016))
+    }, false)
+    on('keydown', (e) => {
+      const turn: Record<string, [number, number]> = { ArrowLeft: [-0.02, 0], ArrowRight: [0.02, 0], ArrowUp: [0, 0.015], ArrowDown: [0, -0.015] }
+      if (turn[e.key]) this.orbitBy(...turn[e.key])
+      else if (e.key === '+' || e.key === '=') this.zoom(0.75)
+      else if (e.key === '-') this.zoom(1.33)
+      else return
+      e.preventDefault()
+    }, false)
+    canvas.addEventListener('webglcontextlost', () => setState({ failed: true }), { signal: this.abort.signal })
+  }
+
+  /** Grabbing the view mid-flight lands you at once instead of leaving you between worlds. */
+  private finishFlight() {
+    const f = this.flight!, node = this.nodes.get(f.to)
+    this.flight = null
+    if (node?.here) { this.anchor = node.at; this.distance = this.goal = f.w1 }
+  }
+
+  get isToday() { return new Date(this.time).toISOString().slice(0, 10) === today() }
+  static auOf = (km: number) => km / AU
+}

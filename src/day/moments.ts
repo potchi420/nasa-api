@@ -1,0 +1,160 @@
+import type { Asteroid, EarthEvent } from '../../shared/types'
+import { daysBetween, formatDay, today } from '../../shared/dates'
+import { SATELLITES } from '../../shared/satellites'
+import { BODIES, BODY } from '../space/bodies'
+import { type Pin } from '../space/store'
+import { ready, type DayData, type Exoplanet, type Flight, type Spacewalk } from './data'
+import { MILESTONES } from './milestones'
+import { dayFacts } from './sky'
+
+/** One thing that happened that day, and where in space to look at it. */
+export interface Moment {
+  id: string
+  title: string
+  text: string
+  /** Bigger comes first. */
+  rank: number
+  focus: string
+  lat?: number
+  lon?: number
+  distance?: number
+  /** Moment in time to show, ms. */
+  at?: number
+  image?: { url: string; alt: string; page?: string }
+  source: string
+}
+
+const number = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
+const list = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`)
+const plural = (n: number, one: string, many = `${one}s`) => `${number(n)} ${n === 1 ? one : many}`
+
+/** Around midday at that longitude, so the place is in daylight. */
+export const daylightAt = (day: string, lon: number) => Date.parse(`${day}T00:00:00Z`) + ((((12 - lon / 15) % 24) + 24) % 24) * 3_600_000
+
+const EVENT_RANK: Record<string, number> = { Volcanoes: 56, 'Severe Storms': 54, Earthquakes: 52, Floods: 48, Wildfires: 40, 'Dust and Haze': 38, 'Sea and Lake Ice': 20 }
+const EVENT_NOUN: Record<string, [string, string]> = {
+  Volcanoes: ['volcano was active', 'volcanoes were active'], 'Severe Storms': ['big storm was turning', 'big storms were turning'],
+  Wildfires: ['large wildfire was burning', 'large wildfires were burning'], Floods: ['flood was on record', 'floods were on record'],
+  'Sea and Lake Ice': ['giant iceberg was being tracked', 'giant icebergs were being tracked'], 'Dust and Haze': ['dust storm was blowing', 'dust storms were blowing'],
+}
+
+export function eventPins(events: EarthEvent[]): Pin[] {
+  return events.map((e, i) => ({
+    id: `event-${i}`, body: 'earth', lat: e.lat, lon: e.lon, kind: 'event', label: e.title.replace(/,.*$/, '').slice(0, 28), title: e.title,
+    text: `${e.kind}. Position recorded ${formatDay(e.time.slice(0, 10))}.`, link: e.link,
+  }))
+}
+
+function flyby(a: Asteroid): Moment {
+  const close = a.missLunar < 1
+  return {
+    id: 'flyby', rank: close ? 72 : a.missLunar < 5 ? 47 : 26, focus: `flyby:${a.name}`, at: a.time, source: 'NASA NeoWs',
+    title: close ? 'An asteroid passed closer than the Moon' : `Asteroid ${a.name} went by`,
+    text: `${close ? `${a.name}, a` : 'A'} rock ${a.diameterMinM} to ${a.diameterMaxM} metres wide missed Earth by ${number(a.missKm)} km, or ${a.missLunar} times the distance to the Moon. It was moving at ${a.speedKms} km a second.`,
+  }
+}
+
+interface Extra { flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[] }
+
+export function buildMoments(day: string, data: DayData, { flights, spacewalks, planets }: Extra, now = today()): Moment[] {
+  const out: Moment[] = []
+  const past = day <= now
+  for (const m of MILESTONES) if (m.day === day)
+    out.push({ id: `milestone-${m.title}`, title: m.title, text: m.text, rank: 100, focus: m.focus, lat: m.lat, lon: m.lon, at: m.lon === undefined ? undefined : daylightAt(day, m.lon), source: 'Space history' })
+
+  const known = out.length > 0
+  for (const body of BODIES) if (body.launched === day && !known)
+    out.push({ id: `launch-${body.id}`, title: `${body.name} was launched`, text: body.about, rank: 92, focus: 'earth', source: 'Space history' })
+
+  for (const f of flights) {
+    if (f.d === day) out.push({ id: `lift-${f.t}`, title: `${f.t} lifted off`, text: `On its crew list: ${list(f.c)}.`, rank: known ? 60 : 82, focus: 'earth', source: 'Wikidata' })
+    else if (f.e === day) out.push({ id: `down-${f.t}`, title: `${f.t} came home`, text: `The flight lasted ${plural(daysBetween(f.d, day), 'day')}. On its crew list: ${list(f.c)}.`, rank: 60, focus: 'earth', source: 'Wikidata' })
+  }
+  for (const w of spacewalks) if (w.d === day && !out.some((m) => /spacewalk/i.test(m.title)))
+    out.push({ id: `walk-${w.t}`, title: 'Someone was outside', text: `${w.t} went on a spacewalk${w.h && w.h !== '0:00' ? ` that lasted ${w.h.replace(':', ' h ')} min` : ''} from ${w.v}.`, rank: 66, focus: 'earth', source: 'NASA spacewalk record' })
+
+  const up = flights.filter((f) => f.d < day && f.e && f.e > day)
+  if (up.length) {
+    const people = [...new Set(up.flatMap((f) => f.c))]
+    out.push({ id: 'crew', title: `${people.length === 1 ? 'One person was' : `At least ${people.length} people were`} in space`, text: `${list(people.slice(0, 12))}${people.length > 12 ? ' and others' : ''}, on ${list(up.map((f) => f.t))}.`, rank: 44, focus: day >= '1998-11-21' ? 'iss' : 'earth', source: 'Wikidata' })
+  }
+
+  const pioneer = day < '1959' && SATELLITES.find((s) => s.from <= day && s.to >= day)
+  if (pioneer) out.push({ id: 'satellite', title: `${pioneer.name} was circling Earth`, text: pioneer.about, rank: 58, focus: pioneer.id, source: 'NASA SSCWeb' })
+
+  const { fireball, asteroids, events, sun, mars, epic, picture, discoveries } = data
+  if (fireball.status === 'exact') {
+    const f = fireball.data
+    out.push({
+      id: 'fireball', rank: f.energyKt > 10 ? 90 : f.energyKt > 1 ? 68 : 50, focus: 'earth', lat: f.lat, lon: f.lon, at: Date.parse(f.time), source: 'JPL fireball record',
+      title: 'A fireball exploded in the sky', text: `Sensors caught a space rock burning up${f.altitudeKm ? ` ${number(f.altitudeKm)} km above the ground` : ''} with the energy of ${number(f.energyKt * 1000)} tonnes of TNT.`,
+    })
+  }
+  if (ready(asteroids) && asteroids.data[0]) out.push(flyby(asteroids.data[0]))
+  if (ready(events)) {
+    const kinds = new Map<string, EarthEvent[]>()
+    for (const e of events.data) kinds.set(e.kind, [...(kinds.get(e.kind) ?? []), e])
+    for (const [kind, all] of kinds) {
+      const noun = EVENT_NOUN[kind] ?? ['event was on record', 'events were on record']
+      const names = all.slice(0, 4).map((e) => e.title.replace(/,.*$/, ''))
+      out.push({
+        id: `event-${kind}`, title: `${plural(all.length, noun[0], noun[1])}`, text: `${list(names)}${all.length > 4 ? ` and ${all.length - 4} more` : ''}.`,
+        rank: EVENT_RANK[kind] ?? 30, focus: 'earth', lat: all[0].lat, lon: all[0].lon, at: daylightAt(day, all[0].lon), source: 'NASA EONET',
+      })
+    }
+  }
+  if (ready(sun)) {
+    const { flares, storms, eruptions } = sun.data
+    const best = flares.map((f) => f.classType).sort((a, b) => 'ABCMX'.indexOf(b[0]) - 'ABCMX'.indexOf(a[0]) || Number(b.slice(1)) - Number(a.slice(1)))[0]
+    const kp = Math.max(0, ...storms.map((s) => s.maxKp))
+    if (kp) out.push({ id: 'storm', title: kp >= 8 ? 'A severe solar storm hit Earth' : 'A solar storm hit Earth', text: `It reached ${number(kp, 1)} on a scale that stops at 9.${kp >= 7 ? ' Northern lights were seen much farther south than usual.' : ''}`, rank: kp >= 8 ? 80 : 49, focus: 'sun', source: 'NASA DONKI' })
+    if (best) out.push({ id: 'flare', title: best[0] === 'X' ? 'The Sun let off one of its biggest flares' : 'The Sun was flaring', text: `${plural(flares.length, 'flare')} went off. The strongest was class ${best}${best[0] === 'X' ? ', the top class' : ''}.`, rank: best[0] === 'X' ? 76 : best[0] === 'M' ? 46 : 28, focus: 'sun', source: 'NASA DONKI' })
+    else if (eruptions.count) out.push({ id: 'eruption', title: 'The Sun threw off gas', text: `${plural(eruptions.count, 'cloud')} of hot gas left the Sun${eruptions.fastestKms ? `, the fastest at ${number(eruptions.fastestKms)} km a second` : ''}.`, rank: 27, focus: 'sun', source: 'NASA DONKI' })
+  }
+  if (ready(mars)) {
+    const p = mars.data[Math.floor(mars.data.length / 2)]
+    const rovers = [...new Set(mars.data.map((x) => x.rover))]
+    out.push({ id: 'mars', title: `${list(rovers)} ${rovers.length > 1 ? 'were' : 'was'} taking photos on Mars`, text: `This is one of the frames ${p.rover} sent home from its day ${number(p.sol)} on the planet.`, rank: 48, focus: 'mars', image: { url: p.url, alt: `Raw photo from ${p.rover} on Mars` }, source: 'NASA Mars raw images' })
+  }
+  if (ready(epic)) {
+    const p = epic.data[Math.floor(epic.data.length / 2)]
+    out.push({ id: 'epic', title: 'Earth had its picture taken', text: 'A camera 1.5 million km away caught the whole sunlit side in one frame.', rank: 36, focus: 'earth', lat: p.lat, lon: p.lon, at: Date.parse(p.time), image: { url: p.url, alt: 'The whole Earth, photographed from deep space' }, source: 'NASA EPIC' })
+  }
+  if (ready(discoveries)) {
+    const { total, list: found } = discoveries.data
+    out.push({ id: 'found', title: `${plural(total, 'asteroid')} first seen this day`, text: `Later named ${list(found.slice(0, 3).map((d) => d.name.replace(/^\((.*)\)$/, '$1')))}${total > 3 ? ' and others' : ''}. ${total === 1 ? 'It shares' : 'They share'} this date with you.`, rank: 37, focus: 'sun', distance: 9e8, source: 'JPL Small-Body Database' })
+  }
+  if (ready(picture)) out.push({
+    id: 'picture', title: picture.status === 'exact' ? `NASA's picture of the day: ${picture.data.title}` : `The same date in ${picture.day.slice(0, 4)}: ${picture.data.title}`,
+    text: picture.data.explanation.length > 340 ? `${picture.data.explanation.slice(0, 340).replace(/\s+\S*$/, '')}…` : picture.data.explanation,
+    rank: picture.status === 'exact' ? 45 : 18, focus: 'sun', distance: 4e9, image: picture.data.imageUrl ? { url: picture.data.imageUrl, alt: picture.data.title, page: picture.data.pageUrl } : undefined, source: 'Astronomy Picture of the Day',
+  })
+
+  const facts = dayFacts(day)
+  out.push({ id: 'moon', title: `The Moon was ${/moon$/.test(facts.moon) ? (facts.moon === 'full moon' ? 'full' : 'new') : `a ${facts.moon}`.replace(/^a (first|last)/, 'at $1')}`, text: `${facts.moonLit}% of the side facing us was lit.`, rank: 34, focus: 'moon', source: 'Calculated' })
+  out.push({ id: 'near', title: `${facts.nearest} was the closest planet`, text: `It was ${number(facts.nearestMillionKm)} million km away. Its light took ${number(facts.lightMinutes, 1)} minutes to reach Earth.${facts.visible.length ? ` ${list(facts.visible)} could be seen without a telescope.` : ''}`, rank: 25, focus: facts.nearest.toLowerCase(), source: 'Calculated' })
+  const voyager = BODY.get('voyager-1')!
+  if (day > '1977-09-20' && !out.some((m) => m.focus === 'voyager-1')) out.push({ id: 'voyager', title: 'Voyager 1 was on its way out', text: `It had been flying for ${number(daysBetween(voyager.launched!, day))} days. This is where it was.`, rank: 32, focus: 'voyager-1', source: 'JPL Horizons' })
+
+  const years = daysBetween(day, now) / 365.25
+  if (past && years > 4.2) {
+    const star = planets.filter((p) => Math.abs(p.ly - years) < 0.6).sort((a, b) => Math.abs(a.ly - years) - Math.abs(b.ly - years))[0]
+    if (star) out.push({ id: 'star', title: `Light from that day is only now arriving from ${star.star}`, text: `The star is ${number(star.ly, 1)} light-years away and has at least one planet, ${star.t}. Look at it tonight and you see it as it was around this date.`, rank: 35, focus: 'sun', distance: 2.2e10, source: 'NASA Exoplanet Archive' })
+  }
+  const same = MILESTONES.filter((m) => m.day.slice(5) === day.slice(5) && m.day !== day)
+  if (same.length) out.push({ id: 'also', title: `Same date, other year: ${same[0].title}`, text: `${same[0].day.slice(0, 4)}. ${same[0].text}`, rank: 39, focus: same[0].focus, source: 'Space history' })
+  // Things that need the future tense read wrong in the past one, so keep only what still makes sense.
+  const usable = past ? out : out.filter((m) => m.id.startsWith('milestone') || m.id === 'also')
+  return usable.sort((a, b) => b.rank - a.rank)
+}
+
+/** The tour: the biggest things first, without sending you back and forth to the same place. */
+export function tourOf(moments: Moment[], length = 9): Moment[] {
+  const pool = moments.slice(0, length + 3), stops: Moment[] = []
+  while (pool.length && stops.length < length) {
+    const last = stops.at(-1)?.focus
+    const next = stops.length ? pool.findIndex((m, i) => i < 3 && m.focus !== last) : 0
+    stops.push(...pool.splice(Math.max(0, next), 1))
+  }
+  return stops
+}

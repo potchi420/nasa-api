@@ -1,11 +1,13 @@
 # The Sky on Your Day
 
-Enter a date, such as a birthday, and scroll through one continuous 3D flight showing what space was doing that day.
+A free-roam 3D solar system with a time machine. Fly to any planet, moon, asteroid or spacecraft, and set any date from 1900 to 2034.
 
-- **For:** people curious about their own date, on a phone or laptop, often showing it to someone next to them.
-- **Mode:** Experience. The 3D world leads and the interface stays out of its way.
-- **Success:** someone scrolls to the end, then sends the link to a friend.
-- **Truth:** every fact comes from NASA data or a calculation. When data comes from another day, or doesn't exist, the page says so.
-- **Would feel wrong:** a dashboard of data cards, fake telemetry, or invented facts.
+- **For:** people curious about space or about their own date, on a phone or laptop, often showing it to someone next to them.
+- **Mode:** Experience. The 3D world leads and the interface stays at the edges.
+- **Your day:** enter a date and take a guided flight through what happened, with the biggest event first.
+- **Scale:** stops at the solar system. No galaxies.
+- **Success:** someone finishes the tour, keeps exploring, then sends the link to a friend.
+- **Truth:** every fact comes from NASA data, a calculation or space history. When data comes from another day, or doesn't exist, the page says so.
+- **Would feel wrong:** fake telemetry, invented facts, or a wall of data cards over the view.
 
 Assumptions made from the project brief, open to correction: audience and success above.

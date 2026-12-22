@@ -1,0 +1,133 @@
+import { daysBetween, noon, today } from '../../shared/dates'
+
+const WMS = 'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&SRS=EPSG:4326&BBOX=-180,-90,180,90'
+
+const SATELLITES = [
+  { layer: 'VIIRS_NOAA20_CorrectedReflectance_TrueColor', name: 'NOAA-20', from: '2018-01-05' },
+  { layer: 'MODIS_Terra_CorrectedReflectance_TrueColor', name: 'Terra', from: '2000-02-24' },
+  { layer: 'MODIS_Aqua_CorrectedReflectance_TrueColor', name: 'Aqua', from: '2002-07-03' },
+]
+export const FIRST_IMAGE = '2000-02-24'
+
+export interface EarthImage {
+  image: HTMLImageElement
+  /** The day it shows. Today's picture is still being taken, so that one falls back to the last full day. */
+  day: string
+  satellite: string
+}
+
+function loadImage(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    const timer = setTimeout(() => stop('timed out'), 20_000)
+    const stop = (why: string) => {
+      clearTimeout(timer)
+      image.onload = image.onerror = null
+      image.src = ''
+      reject(new Error(why))
+    }
+    signal.addEventListener('abort', () => stop('cancelled'), { once: true })
+    image.crossOrigin = 'anonymous'
+    image.onload = () => { clearTimeout(timer); resolve(image) }
+    image.onerror = () => stop('failed')
+    image.src = url
+  })
+}
+
+/** NASA answers with black pixels where a satellite saw nothing, so measure how much of the map is filled in. */
+function coverage(image: HTMLImageElement): number {
+  const canvas = document.createElement('canvas')
+  canvas.width = 128
+  canvas.height = 64
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+  ctx.drawImage(image, 0, 0, 128, 64)
+  // Skip the poles: they are dark for months in winter.
+  const { data } = ctx.getImageData(0, 12, 128, 40)
+  let filled = 0
+  for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] > 24) filled++
+  return filled / (data.length / 4)
+}
+
+export async function loadEarthImage(wanted: string, width: number, signal: AbortSignal): Promise<EarthImage | null> {
+  if (wanted < FIRST_IMAGE || wanted > today()) return null
+  for (let back = 0; back < (daysBetween(wanted, today()) < 2 ? 3 : 1) && !signal.aborted; back++) {
+    const found = await tryDay(new Date(noon(wanted).getTime() - back * 86_400_000).toISOString().slice(0, 10), width, signal)
+    if (found) return found
+  }
+  return null
+}
+
+async function tryDay(day: string, width: number, signal: AbortSignal): Promise<EarthImage | null> {
+  for (const satellite of SATELLITES.filter((s) => day >= s.from)) {
+    try {
+      const url = `${WMS}&FORMAT=image/jpeg&WIDTH=${width}&HEIGHT=${width / 2}&LAYERS=${satellite.layer}&TIME=${day}`
+      const image = await loadImage(url, signal)
+      if (coverage(image) > 0.75) return { image, day, satellite: satellite.name }
+    } catch {
+      if (signal.aborted) return null
+    }
+  }
+  return null
+}
+
+export interface Overlay { id: string; name: string; layer: string; from: string; to?: string; about: string }
+/** Measurements that can be laid over the globe. The first one that covers the date is used for each id. */
+export const OVERLAYS: Overlay[] = [
+  { id: 'fires', name: 'Fires', layer: 'VIIRS_SNPP_Thermal_Anomalies_375m_All', from: '2012-01-20', about: 'Each dot is a fire or another hot spot seen from orbit.' },
+  { id: 'fires', name: 'Fires', layer: 'MODIS_Terra_Thermal_Anomalies_All', from: '2000-11-11', to: '2012-01-19', about: 'Each dot is a fire or another hot spot seen from orbit.' },
+  { id: 'sea', name: 'Sea temperature', layer: 'GHRSST_L4_MUR_Sea_Surface_Temperature', from: '2002-06-01', about: 'How warm the surface of the sea was. Red is warm, purple is cold.' },
+  { id: 'sea', name: 'Sea temperature', layer: 'GHRSST_L4_AVHRR-OI_Sea_Surface_Temperature', from: '1981-08-31', to: '2002-05-31', about: 'How warm the surface of the sea was. Red is warm, purple is cold.' },
+  { id: 'rain', name: 'Rain and snow', layer: 'IMERG_Precipitation_Rate', from: '2000-06-01', about: 'Where it was raining or snowing, seen by satellites.' },
+  { id: 'land', name: 'Land temperature', layer: 'MODIS_Terra_Land_Surface_Temp_Day', from: '2000-02-24', about: 'How hot the ground got in daytime. Gaps are cloud.' },
+  { id: 'snow', name: 'Snow cover', layer: 'MODIS_Terra_NDSI_Snow_Cover', from: '2000-02-24', about: 'Where snow lay on the ground.' },
+  { id: 'ice', name: 'Sea ice', layer: 'AMSRU2_Sea_Ice_Concentration_12km', from: '2012-07-02', about: 'How much of the sea was frozen over.' },
+  { id: 'dust', name: 'Dust and smoke', layer: 'MODIS_Combined_Value_Added_AOD', from: '2002-07-04', about: 'Haze in the air from dust, smoke and pollution.' },
+  { id: 'ozone', name: 'Ozone', layer: 'OMPS_Ozone_Total_Column', from: '2012-01-20', about: 'The gas that shields us from ultraviolet light. Look for the hole over the South Pole in September and October.' },
+  { id: 'night', name: 'City lights', layer: 'VIIRS_SNPP_DayNightBand_ENCC', from: '2016-11-30', about: 'The world at night, with moonlit clouds.' },
+]
+export const overlayFor = (id: string, day: string) => OVERLAYS.find((o) => o.id === id && day >= o.from && day <= (o.to ?? '9999'))
+export const overlayNames = [...new Map(OVERLAYS.map((o) => [o.id, o.name]))]
+
+export const loadOverlay = (overlay: Overlay, day: string, signal: AbortSignal) =>
+  loadImage(`${WMS}&FORMAT=image/png&TRANSPARENT=true&WIDTH=2048&HEIGHT=1024&LAYERS=${overlay.layer}&TIME=${day}`, signal)
+
+export interface SunView { id: string; name: string; about: string; sources: { id: number; from: string; to: string; by: string }[] }
+const EARLY = '2010-06-02'
+export const SUN_VIEWS: SunView[] = [
+  { id: 'gold', name: 'Loops of hot gas', about: 'Ultraviolet light from gas at 600,000 °C.', sources: [{ id: 10, from: EARLY, to: '9999', by: 'Solar Dynamics Observatory' }, { id: 0, from: '1996-01-16', to: EARLY, by: 'SOHO' }] },
+  { id: 'red', name: 'Edge of the surface', about: 'Ultraviolet light from gas at 50,000 °C. Good for spotting eruptions.', sources: [{ id: 13, from: EARLY, to: '9999', by: 'Solar Dynamics Observatory' }, { id: 3, from: '1996-01-16', to: EARLY, by: 'SOHO' }] },
+  { id: 'green', name: 'Outer atmosphere', about: 'Ultraviolet light from gas at over a million degrees.', sources: [{ id: 11, from: EARLY, to: '9999', by: 'Solar Dynamics Observatory' }, { id: 1, from: '1996-01-16', to: EARLY, by: 'SOHO' }] },
+  { id: 'white', name: 'Sunspots', about: 'Plain light, as your eye would see it through a safe filter.', sources: [{ id: 18, from: '2010-12-06', to: '9999', by: 'Solar Dynamics Observatory' }, { id: 7, from: '1996-05-19', to: '2010-12-06', by: 'SOHO' }] },
+]
+export interface SunPhoto { image: HTMLImageElement; by: string; taken: string }
+
+const HELIOVIEWER = 'https://api.helioviewer.org/v2'
+/** A photo of the whole Sun from that day, or null when none was taken within a day of it. */
+export async function loadSunPhoto(day: string, view: string, signal: AbortSignal): Promise<SunPhoto | null> {
+  const source = SUN_VIEWS.find((v) => v.id === view)?.sources.find((s) => day >= s.from && day < s.to)
+  if (!source || day > today()) return null
+  const wanted = `${day}T12:00:00Z`
+  const closest = (await (await fetch(`${HELIOVIEWER}/getClosestImage/?date=${wanted}&sourceId=${source.id}`, { signal })).json()) as { date: string }
+  const taken = `${closest.date.replace(' ', 'T')}Z`
+  if (Math.abs(Date.parse(taken) - Date.parse(wanted)) > 1.5 * 86_400_000) return null
+  const layers = encodeURIComponent(`[${source.id},1,100]`)
+  const url = `${HELIOVIEWER}/takeScreenshot/?date=${wanted}&imageScale=2.6&layers=${layers}&x0=0&y0=0&width=1024&height=1024&display=true&watermark=false`
+  return { image: await loadImage(url, signal), by: source.by, taken }
+}
+
+export interface LibraryItem { id: string; title: string; text: string; day: string; thumb: string; kind: string }
+interface RawItem { data: { nasa_id: string; title: string; description?: string; date_created: string; media_type: string }[]; links?: { href: string; render?: string }[] }
+
+export async function searchLibrary(query: string, options: { size?: number; kind?: string; year?: string } = {}): Promise<LibraryItem[]> {
+  const params = new URLSearchParams({ media_type: options.kind ?? 'image', page_size: String(options.size ?? 24) })
+  if (query) params.set('q', query)
+  if (options.year) { params.set('year_start', options.year); params.set('year_end', options.year) }
+  const res = await fetch(`https://images-api.nasa.gov/search?${params}`)
+  if (!res.ok) throw new Error('The image library did not answer.')
+  const body = (await res.json()) as { collection: { items: RawItem[] } }
+  return body.collection.items.flatMap((item) => {
+    const d = item.data[0], thumb = item.links?.find((l) => l.render === 'image' || /\.(jpe?g|png)$/i.test(l.href))?.href
+    return d && thumb ? [{ id: d.nasa_id, title: d.title, text: d.description ?? '', day: d.date_created.slice(0, 10), thumb: thumb.replace(/^http:/, 'https:').replaceAll(' ', '%20'), kind: d.media_type }] : []
+  })
+}
+export const libraryPage = (id: string) => `https://images.nasa.gov/details/${encodeURIComponent(id)}`

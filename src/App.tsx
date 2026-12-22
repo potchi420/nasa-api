@@ -1,80 +1,256 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
-import gsap from 'gsap'
-import Lenis from 'lenis'
-import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import { dayProblem, formatDay, noon, today } from '../shared/dates'
-import { loadEarthImage, type EarthImage } from './lib/earthImage'
-import Day from './pages/Day'
-import Home from './pages/Home'
-import { reducedMotion, stage } from './world/stage'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { dayProblem, formatDay, today } from '../shared/dates'
+import { BODY, SITES } from './space/bodies'
+import { DAY_MS } from './space/ephemeris'
+import type { Space } from './space/engine'
+import { getState, isPast, momentOf, setState, useSpace, type Pin } from './space/store'
+import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk } from './day/data'
+import { loadEarthImage, loadOverlay, loadSunPhoto, overlayFor } from './day/images'
+import { buildMoments, daylightAt, eventPins, tourOf, type Moment } from './day/moments'
+import ArchivePanel from './ui/ArchivePanel'
+import DayPanel from './ui/DayPanel'
+import Intro from './ui/Intro'
+import ObjectPanel from './ui/ObjectPanel'
+import Panel from './ui/Panel'
+import TimeBar from './ui/TimeBar'
+import TopBar from './ui/TopBar'
+import TourPanel from './ui/TourPanel'
 
-const World = lazy(() => import('./world/World'))
-gsap.registerPlugin(ScrollTrigger)
+export type Mode = 'intro' | 'object' | 'day' | 'archive' | 'tour' | null
+export type Loaded<T> = { status: 'loading' | 'none' } | { status: 'ready'; data: T }
 
-export type EarthState = { status: 'loading' | 'missing' } | { status: 'ready'; image: EarthImage }
-
-function readPath() {
-  const wanted = window.location.pathname.match(/^\/day\/([^/]+)\/?$/)?.[1]
-  if (!wanted) return { day: null, problem: null }
-  const problem = dayProblem(wanted)
-  return problem ? { day: null, problem } : { day: wanted, problem: null }
+function readAddress() {
+  const wanted = window.location.pathname.match(/^\/day\/([^/]+)\/?$/)?.[1] ?? null
+  const at = new URLSearchParams(window.location.search).get('at')
+  const problem = wanted && wanted <= today() ? dayProblem(wanted) : wanted && !/^20[23]\d-\d\d-\d\d$/.test(wanted) ? dayProblem(wanted) : null
+  return { day: problem ? null : wanted, at, problem }
 }
 
-let lenis: Lenis | null = null
-const toTop = () => (lenis ? lenis.scrollTo(0, { immediate: true, force: true }) : window.scrollTo(0, 0))
+/** How much of the view is covered on the right and at the bottom, in px. */
+function insetsFor(mode: Mode): [number, number] {
+  const wide = window.innerWidth >= 768
+  if (mode === 'intro') return wide ? [-window.innerWidth * 0.42, 0] : [0, window.innerHeight * 0.42]
+  return [mode && wide ? 400 : 0, wide ? 60 : mode ? window.innerHeight * 0.52 : 90]
+}
 
 export default function App() {
-  const [{ day, problem }, setPlace] = useState(readPath)
-  const [earth, setEarth] = useState<EarthState>({ status: 'loading' })
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const labels = useRef<HTMLDivElement>(null)
+  const engine = useRef<Space | null>(null)
+  const [space, setSpace] = useState<Space | null>(null)
+  const [address] = useState(readAddress)
+  const [mode, setMode] = useState<Mode>(address.day ? 'day' : address.at ? 'object' : 'intro')
+  const [stop, setStop] = useState(0)
+  const day = useSpace((s) => s.day)
+  const focus = useSpace((s) => s.focus)
+  const overlay = useSpace((s) => s.overlay)
+  const sunView = useSpace((s) => s.sunView)
+  const failed = useSpace((s) => s.failed)
+  const data = useDayData(day)
+  const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[] }>({ flights: [], spacewalks: [], planets: [] })
+  const [earthPhoto, setEarthPhoto] = useState<Loaded<{ satellite: string; day: string }>>({ status: 'loading' })
+  const [sunPhoto, setSunPhoto] = useState<Loaded<{ by: string; taken: string }>>({ status: 'loading' })
+  const [over, setOver] = useState<'idle' | 'loading' | 'ready' | 'none' | 'failed'>('idle')
 
-  useEffect(() => {
-    const onPop = () => setPlace(readPath())
-    window.addEventListener('popstate', onPop)
-    if (reducedMotion()) return () => window.removeEventListener('popstate', onPop)
-    const smooth = (lenis = new Lenis())
-    const raf = (time: number) => smooth.raf(time * 1000)
-    smooth.on('scroll', ScrollTrigger.update)
-    gsap.ticker.add(raf)
-    gsap.ticker.lagSmoothing(0)
-    return () => {
-      window.removeEventListener('popstate', onPop)
-      gsap.ticker.remove(raf)
-      smooth.destroy()
-      lenis = null
-    }
+  const moments = useMemo(() => buildMoments(day, data, extra), [day, data, extra])
+  // The tour is fixed when it starts, so stops don't shuffle as late data arrives.
+  const [tour, setTour] = useState<Moment[]>([])
+
+  const select = useCallback((id: string) => {
+    const e = engine.current
+    if (!e) return
+    setState({ pin: null })
+    setMode('object')
+    if (e.exists(id)) return e.flyTo(id)
+    const span = e.span(id), body = BODY.get(id)
+    if (!span || !body) return
+    // It isn't in space on this date, so go to a day when it was.
+    const best = body.best ? momentOf(body.best) : (span.from + span.to) / 2
+    e.goTo(Math.min(span.to - DAY_MS, Math.max(span.from + DAY_MS, best)), () => e.flyTo(id))
   }, [])
 
   useEffect(() => {
-    document.title = day ? `The sky on ${formatDay(day)}` : 'The Sky on Your Day'
-    stage.now = Date.now()
-    if (day) stage.target = noon(day).getTime()
-    const move = gsap.to(stage, { home: day ? 0 : 1, duration: reducedMotion() ? 0 : 2.2, ease: 'power3.inOut' })
-    return () => void move.kill()
-  }, [day])
+    void Promise.all([collection<Flight>('flights'), collection<Spacewalk>('spacewalks'), collection<Exoplanet>('exoplanets')])
+      .then(([flights, spacewalks, planets]) => setExtra({ flights, spacewalks, planets }))
+  }, [])
 
   useEffect(() => {
-    setEarth({ status: 'loading' })
-    if (!day) return
-    const abort = new AbortController()
-    const width = window.innerWidth * window.devicePixelRatio > 1600 ? 4096 : 2048
-    loadEarthImage(day, width, abort.signal).then((image) => {
-      if (!abort.signal.aborted) setEarth(image ? { status: 'ready', image } : { status: 'missing' })
-    })
-    return () => abort.abort()
-  }, [day])
+    let made: Space | null = null, gone = false
+    // The 3D code is the heavy part, so the page is readable before it arrives.
+    void import('./space/engine').then(async ({ Space }) => {
+      if (gone) return
+      made = engine.current = new Space(canvas.current!, labels.current!)
+      made.onSelect = select
+      made.onPin = (pin) => { setState({ pin }); setMode('object') }
+      made.onSurface = (body, lat, lon) => {
+        if (body !== 'earth') return
+        const where = `${Math.abs(lat).toFixed(1)}° ${lat < 0 ? 'south' : 'north'}, ${Math.abs(lon).toFixed(1)}° ${lon < 0 ? 'west' : 'east'}`
+        setState({ pin: { id: 'place', body, lat, lon, kind: 'place', label: '', title: 'Weather here', text: where } })
+        setMode('object')
+      }
+      if (address.day && address.day !== today()) setState({ rate: 60 })
+      made.setInsets(...insetsFor(address.day ? 'day' : address.at ? 'object' : 'intro'), true)
+      await made.start(address.day ?? today(), address.at ?? 'earth')
+      if (gone) return
+      if (address.at && !made.exists(address.at)) select(address.at)
+      setSpace(made)
+    }).catch((error) => { console.error(error); if (!gone) setState({ failed: true, day: address.day ?? today() }) })
+    return () => { gone = true; made?.dispose(); engine.current = null; setSpace(null) }
+  }, [address, select])
 
-  function go(next: string | null) {
-    window.history.pushState(null, '', next ? `/day/${next}` : '/')
-    setPlace({ day: next, problem: null })
-    toTop()
+  // Satellites and asteroids of the day.
+  useEffect(() => {
+    space?.setVisitors(day, ready(data.satellites) ? data.satellites.data : [], ready(data.asteroids) ? data.asteroids.data : [])
+  }, [space, day, data.satellites, data.asteroids])
+
+  const pins = useMemo<Pin[]>(() => {
+    const all: Pin[] = SITES.filter((s) => s.from <= day).map((s) => ({
+      id: `site-${s.name}`, body: s.body, lat: s.lat, lon: s.lon, kind: 'site', label: s.name, title: s.name, text: `${s.about} Landed ${formatDay(s.from)}${s.to && s.to < day ? ` and worked until ${formatDay(s.to)}` : ''}.`,
+    }))
+    if (ready(data.events)) all.push(...eventPins(data.events.data))
+    if (data.fireball.status === 'exact') {
+      const f = data.fireball.data
+      all.push({ id: 'fireball', body: 'earth', lat: f.lat, lon: f.lon, kind: 'fireball', label: 'Fireball', title: 'Fireball', text: `A space rock burned up here at ${f.time.slice(11, 16)} UTC with the energy of ${Math.round(f.energyKt * 1000).toLocaleString('en')} tonnes of TNT.` })
+    }
+    return all
+  }, [day, data.events, data.fireball])
+  const pin = useSpace((s) => s.pin)
+  useEffect(() => { space?.setPins(pin?.kind === 'place' ? [...pins, pin] : pins) }, [space, pins, pin])
+
+  useEffect(() => {
+    if (!space) return
+    setEarthPhoto({ status: 'loading' })
+    space.setEarthPhoto(null)
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      const wide = window.innerWidth * window.devicePixelRatio > 1600 ? 4096 : 2048
+      void loadEarthImage(day, wide, abort.signal).then((photo) => {
+        if (abort.signal.aborted) return
+        space.setEarthPhoto(photo?.image ?? null)
+        setEarthPhoto(photo ? { status: 'ready', data: photo } : { status: 'none' })
+      })
+    }, 350)
+    return () => { clearTimeout(timer); abort.abort() }
+  }, [space, day])
+
+  useEffect(() => {
+    if (!space) return
+    space.setEarthOverlay(null)
+    if (overlay === 'none') return setOver('idle')
+    const layer = isPast(day) ? overlayFor(overlay, day) : undefined
+    if (!layer) return setOver('none')
+    setOver('loading')
+    const abort = new AbortController()
+    loadOverlay(layer, day, abort.signal).then((image) => { space.setEarthOverlay(image); setOver('ready') }).catch(() => { if (!abort.signal.aborted) setOver('failed') })
+    return () => abort.abort()
+  }, [space, day, overlay])
+
+  // The Sun's photo is large and only matters when you are there.
+  const nearSun = focus === 'sun'
+  useEffect(() => {
+    if (!space) return
+    space.setSunPhoto(null)
+    if (!nearSun) return
+    setSunPhoto({ status: 'loading' })
+    const abort = new AbortController()
+    loadSunPhoto(day, sunView, abort.signal).then((photo) => {
+      if (abort.signal.aborted) return
+      space.setSunPhoto(photo?.image ?? null)
+      setSunPhoto(photo ? { status: 'ready', data: photo } : { status: 'none' })
+    }).catch(() => { if (!abort.signal.aborted) setSunPhoto({ status: 'none' }) })
+    return () => abort.abort()
+  }, [space, day, sunView, nearSun])
+
+  // Keep the subject clear of whatever is open.
+  useEffect(() => {
+    const fit = () => space?.setInsets(...insetsFor(mode))
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [space, mode])
+
+  useEffect(() => {
+    if (mode === 'intro') return
+    const path = `${day === today() ? '/' : `/day/${day}`}${focus.includes(':') || focus === 'earth' ? '' : `?at=${focus}`}`
+    window.history.replaceState(null, '', path)
+    document.title = day === today() ? 'The Sky on Your Day' : `Space on ${formatDay(day)}`
+  }, [day, focus, mode])
+
+  const pickDay = useCallback((next: string, open: Mode = 'day') => {
+    setState({ pin: null, playing: true, rate: 60 })
+    setMode(open)
+    const e = engine.current
+    // Seasons and clocks move the daylight, so turn back to the sunny side on arrival.
+    if (e) e.goTo(momentOf(next), () => e.flyTo(e.exists(getState().focus) ? getState().focus : 'earth'))
+    else setState({ day: next })
+  }, [])
+
+  const show = useCallback((m: Moment) => {
+    const e = engine.current
+    if (!e) return
+    setState({ pin: null })
+    const go = () => {
+      const target = e.exists(m.focus) ? m.focus : 'earth'
+      e.flyTo(target, { lat: m.lat, lon: m.lon, distance: m.distance })
+    }
+    const at = m.at ?? (m.lon === undefined ? undefined : daylightAt(getState().day, m.lon))
+    if (at !== undefined && Math.abs(at - e.time) > 60_000) e.goTo(at, go)
+    else go()
+  }, [])
+
+  const startTour = () => {
+    const stops = tourOf(moments)
+    if (!stops.length) return
+    setTour(stops)
+    setStop(0)
+    setMode('tour')
+    setState({ playing: true, rate: 60 })
+    show(stops[0])
   }
+  const step = (to: number) => { setStop(to); show(tour[to]) }
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const typing = (e.target as HTMLElement).closest('input, select, textarea, button, a')
+      if (e.key === ' ' && !typing) { e.preventDefault(); setState({ playing: !getState().playing }) }
+      if (e.key === 'Escape' && !typing) setMode(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  const close = () => { setMode(null); setState({ pin: null }) }
 
   return (
-    <>
-      <Suspense fallback={null}>
-        <World target={noon(day ?? today()).getTime()} image={earth.status === 'ready' ? earth.image.image : null} />
-      </Suspense>
-      {day ? <Day key={day} day={day} earth={earth} onPick={go} onHome={() => go(null)} /> : <Home onPick={go} problem={problem} />}
-    </>
+    <div className="fixed inset-0 overflow-hidden">
+      <canvas ref={canvas} tabIndex={0} className="block size-full touch-none" aria-label="The solar system. Drag to turn, scroll to zoom, or use the arrow, plus and minus keys. Use the search box to go to a place by name." role="img" />
+      <div ref={labels} aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${mode === 'intro' ? 'opacity-0' : ''}`} />
+      {failed && <p role="alert" className="absolute inset-x-4 top-20 mx-auto max-w-md bg-ink p-4">Your browser couldn't start the 3D view. Try another browser, or turn on hardware acceleration in its settings.</p>}
+      <TopBar mode={mode} space={space} onSelect={select} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />
+      {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={(d) => pickDay(d)} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
+      {mode === 'object' && (
+        <Panel key="object" title={BODY.get(focus)?.name ?? space?.known(focus)?.name ?? ''} onClose={close}>
+          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onDay={(d) => pickDay(d, 'object')} />
+        </Panel>
+      )}
+      {mode === 'day' && (
+        <Panel key="day" title={formatDay(day)} onClose={close}>
+          <DayPanel day={day} moments={moments} data={data} onShow={show} onTour={startTour} />
+        </Panel>
+      )}
+      {mode === 'tour' && tour[stop] && (
+        <Panel key="tour" title={formatDay(day)} onClose={close}>
+          <TourPanel moment={tour[stop]} index={stop} total={tour.length} day={day} space={space} onStep={step} onDone={() => setMode('day')} />
+        </Panel>
+      )}
+      {mode === 'archive' && (
+        <Panel key="archive" title="Archive" onClose={close}>
+          <ArchivePanel onDay={(d) => pickDay(d)} onSelect={select} />
+        </Panel>
+      )}
+      <TimeBar space={space} hidden={mode === 'intro'} onDay={(d) => pickDay(d, mode === 'object' ? 'object' : 'day')} />
+      <span className="sr-only" role="status">{space ? '' : 'Loading the solar system'}</span>
+      {!space && !failed && mode !== 'intro' && <p className="absolute inset-x-0 top-1/2 text-center text-dust">Loading the solar system</p>}
+    </div>
   )
 }
