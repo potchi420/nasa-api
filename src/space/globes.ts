@@ -8,7 +8,8 @@ import type { Body } from './bodies'
 import type { Patch } from './closeup'
 import { type Axes, AU, cross, dot, length, unit, type Vec } from './ephemeris'
 import { getState } from './store'
-import { FAR_SUN_FRAGMENT, AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
+import { lookOf, lot, PAINT, type Look, type World } from './worlds'
+import { WORLD_FRAGMENT, FAR_SUN_FRAGMENT, AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
 
 export interface Moment {
   /** Position relative to the camera, km. */
@@ -476,6 +477,30 @@ function farSun(body: Body): Globe {
       uniforms.uTime.value = seconds % 5000
       shine.scale.setScalar(Math.max(body.radiusKm * 5, length(rel) * 0.07))
       shine.material.opacity = Math.max(0, 1 - px / 90)
+    },
+  }
+}
+
+const LOOKS: Look[] = ['lava', 'rock', 'mild', 'ice', 'haze', 'giant', 'hot']
+export function worldGlobe(w: World, starColour: string): Globe {
+  const look = lookOf(w), [low, high] = PAINT[look], seed = lot(w.name)
+  // White light with a hint of the star's own colour.
+  const star = new Color(starColour).lerp(new Color('#ffffff'), 0.45)
+  const uniforms = { uTime: { value: 0 }, uLook: { value: LOOKS.indexOf(look) }, uSeed: { value: seed }, uSun: { value: new Vector3() }, uLow: { value: new Color(low) }, uHigh: { value: new Color(high) }, uStar: { value: star } }
+  // Neighbours of the same kind shouldn't look like copies.
+  for (const c of [uniforms.uLow.value, uniforms.uHigh.value]) c.offsetHSL((seed - 0.5) * 0.09, 0, (lot(`${w.name}/shade`) - 0.5) * 0.08)
+  const km = (w.radius ?? 1.5) * 6371
+  const root = new Group(), ball = new Mesh(FINE_BALL, new ShaderMaterial({ vertexShader: BALL_VERTEX, fragmentShader: WORLD_FRAGMENT, uniforms }))
+  ball.scale.setScalar(km)
+  root.add(ball)
+  if (look !== 'lava' && look !== 'rock') root.add(airShell(km, uniforms.uSun, new Color(high).multiplyScalar(0.32), new Color('#5a2c18'), look === 'mild' || look === 'ice' ? 1.02 : 1.03))
+  return {
+    root,
+    update({ rel, sun, seconds }) {
+      root.position.set(...rel)
+      ball.rotation.y = seconds * 0.006
+      uniforms.uTime.value = seconds % 9000
+      uniforms.uSun.value.set(...sun)
     },
   }
 }

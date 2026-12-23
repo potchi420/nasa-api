@@ -68,6 +68,7 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
   font: 500 0.8125rem/18px var(--font-sans); color: #c9c7cf; text-shadow: 0 0 4px var(--color-ink), 0 0 4px var(--color-ink);
 }
 .tag:hover, .pin:hover { color: #fff; }
+.tag-exoplanet { font-size: 0.82rem; font-weight: 600; color: var(--c); }
 .tag-distant { font-size: 0.82rem; color: var(--c); }
 .bubble-label { position: absolute; top: 0; left: 0; visibility: hidden; white-space: nowrap; font-size: 0.85rem; color: var(--color-sun); }
 .tag-star, .tag-planet { font-weight: 650; font-size: 0.875rem; color: var(--color-moon); }

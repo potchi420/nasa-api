@@ -235,7 +235,7 @@ export default function App() {
       {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={(d) => pickDay(d)} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
       {mode === 'object' && (
         <Panel key="object" title={BODY.get(focus)?.name ?? space?.known(focus)?.name ?? ''} onClose={close}>
-          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onDay={(d) => (focus.startsWith('star-') ? pickDay(d, 'day', 'earth') : pickDay(d, 'object'))} />
+          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onDay={(d) => (/^(star|exo)-/.test(focus) ? pickDay(d, 'day', 'earth') : pickDay(d, 'object'))} />
         </Panel>
       )}
       {mode === 'day' && (

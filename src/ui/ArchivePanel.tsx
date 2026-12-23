@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import type { Flyby, Study } from '../../shared/types'
 import { formatDay } from '../../shared/dates'
+import { worldId } from '../space/worlds'
 import { useCollection, type Exoplanet, type Flight, type Spacewalk } from '../day/data'
 import { libraryPage, searchLibrary, type LibraryItem } from '../day/images'
 
@@ -124,7 +125,7 @@ function CloseCalls(go: Going) {
 
 const spacewalkRow = (w: Spacewalk, i: number): Row => ({ key: `${w.d}${i}`, title: w.t, note: formatDay(w.d), text: [w.v, w.s].filter(Boolean).join('. '), day: w.d })
 const flightRow = (f: Flight): Row => ({ key: f.t, title: f.t, note: formatDay(f.d), text: f.c.join(', '), day: f.d })
-const planetRow = (p: Exoplanet): Row => ({ key: p.t, title: p.t, note: `${p.ly} light-years away`, text: `Found in ${p.d}.${p.r ? ` ${p.r} times as wide as Earth.` : ''}${p.p ? ` A year there lasts ${p.p.toLocaleString('en')} days.` : ''}` })
+const planetRow = (p: Exoplanet): Row => ({ key: p.t, title: p.t, go: worldId(p.t), note: `${p.ly} light-years away`, text: `Found in ${p.d}.${p.r ? ` ${p.r} times as wide as Earth.` : ''}${p.p ? ` A year there lasts ${p.p.toLocaleString('en')} days.` : ''}` })
 const plainRow = (x: { t: string; d?: string; s?: string; u?: string }, i: number): Row => ({ key: `${x.t}${i}`, title: x.t, note: x.d, text: x.s, url: x.u })
 
 const TABS: { id: string; name: string; show: (go: Going) => ReactNode }[] = [
@@ -132,7 +133,7 @@ const TABS: { id: string; name: string; show: (go: Going) => ReactNode }[] = [
   { id: 'flights', name: 'Crewed flights', show: (go) => <Kept<Flight> name="flights" hint="Filter by name or mission" intro="People who went to space, from 1961 on. Pick a flight to go to its launch day. This list comes from Wikidata and has a few gaps." toRow={flightRow} {...go} /> },
   { id: 'spacewalks', name: 'Spacewalks', show: (go) => <Kept<Spacewalk> name="spacewalks" hint="Filter by astronaut or mission" intro="Every spacewalk from 1965 to 2013, with NASA's notes on each. Pick one to go to that day." toRow={spacewalkRow} {...go} /> },
   { id: 'calls', name: 'Close calls ahead', show: (go) => <CloseCalls {...go} /> },
-  { id: 'exoplanets', name: 'Nearby exoplanets', show: (go) => <Kept<Exoplanet> name="exoplanets" hint="Filter by star or planet" intro="Planets around other stars, nearest first." toRow={planetRow} {...go} /> },
+  { id: 'exoplanets', name: 'Nearby exoplanets', show: (go) => <Kept<Exoplanet> name="exoplanets" hint="Filter by star or planet" intro="Planets around other stars, nearest first. Pick one to fly there." toRow={planetRow} {...go} /> },
   { id: 'comets', name: 'Near-Earth comets', show: (go) => <Kept<{ t: string }> name="comets" hint="Filter by name" intro="Comets whose paths bring them near ours." toRow={plainRow} {...go} /> },
   { id: 'biology', name: 'Life in space', show: (go) => <Biology {...go} /> },
   { id: 'patents', name: 'NASA patents', show: (go) => <Kept<{ t: string }> name="patents" hint="Filter by topic" intro="Things NASA invented along the way." toRow={plainRow} {...go} /> },

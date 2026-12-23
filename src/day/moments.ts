@@ -73,9 +73,9 @@ function starMoment(found: Birthday, planets: Exoplanet[]): Moment {
   const { star, years, off, left } = found
   const loose = star.err > 0.4 ? ` Its distance is known to within about ${number(star.err, 1)} light-years, so the match is approximate.` : ''
   const when = Math.abs(off) < 0.12 ? `in ${monthOf(left)}, almost exactly then` : `in ${monthOf(left)}, about ${span(Math.abs(off))} ${off > 0 ? 'later' : 'earlier'}`
-  const world = planets.filter((p) => p.star === star.name).length
+  const world = planets.filter((p) => p.star === (star.alias ?? star.name)).length
   return {
-    id: 'star', rank: 62, focus: 'sun', radius: Math.max(years, star.ly) * LY, onward: { label: `Fly to ${star.name}`, focus: star.id }, source: `ESA's ${star.by} mission`,
+    id: 'star', rank: 62, focus: 'sun', radius: Math.max(years, star.ly) * LY, onward: { label: `Fly to ${star.name}`, focus: star.id }, source: star.by === 'the Exoplanet Archive' ? "NASA's Exoplanet Archive" : `ESA's ${star.by} mission`,
     title: `The star of this day is ${star.name}`,
     text: `It is ${number(star.ly, 1)} light-years away. The light reaching Earth from it now set out ${when}. ${star.mag <= 6 ? 'You can see it by eye on a dark night.' : 'You need a telescope to see it.'}${world ? ` It has ${plural(world, 'known planet')}.` : ''}${loose}`,
   }

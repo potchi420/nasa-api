@@ -1,4 +1,4 @@
-export type Kind = 'star' | 'planet' | 'dwarf' | 'moon' | 'craft' | 'asteroid' | 'comet' | 'satellite' | 'flyby' | 'distant'
+export type Kind = 'star' | 'planet' | 'dwarf' | 'moon' | 'craft' | 'asteroid' | 'comet' | 'satellite' | 'flyby' | 'distant' | 'exoplanet'
 
 export interface Body {
   id: string

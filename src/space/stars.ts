@@ -13,7 +13,9 @@ export interface Star {
   ly: number
   /** The survey's own uncertainty in the distance, in light-years. */
   err: number
-  by: 'Gaia' | 'Hipparcos'
+  by: 'Gaia' | 'Hipparcos' | 'the Exoplanet Archive'
+  /** Another name it goes by, such as 55 Cnc. */
+  alias?: string
   /** Row in the star file, for its place, true brightness and colour. */
   row: number
 }
@@ -44,7 +46,7 @@ export function readStars(buffer: ArrayBuffer, names: Record<string, Row>): Cata
   // Listed nearest first, so when two share a name the nearer one keeps it.
   for (const [row, [name, mag, ly, err, by]] of Object.entries(names)) {
     const id = starId(name)
-    if (!byId.has(id)) byId.set(id, { id, name, mag, ly, err, by: by === 'G' ? 'Gaia' : 'Hipparcos', row: Number(row) })
+    if (!byId.has(id)) byId.set(id, { id, name, mag, ly, err, by: by === 'G' ? 'Gaia' : by === 'H' ? 'Hipparcos' : 'the Exoplanet Archive', row: Number(row) })
   }
   return { count, at, absolute, colour, named: [...byId.values()], byId }
 }
@@ -66,6 +68,8 @@ export function girth(absolute: number, bv: number): number {
   const unseen = -8.499 * x ** 4 + 13.421 * x ** 3 - 8.131 * x ** 2 - 3.901 * x - 0.438
   return Math.sqrt(10 ** (-0.4 * (absolute + unseen - 4.74))) * (5772 / t) ** 2
 }
+/** Everything it gives off in Suns, warmth included. Red dwarfs shine mostly in light we can't see. */
+export const allLight = (absolute: number, bv: number) => girth(absolute, bv) ** 2 * (Math.min(40_000, Math.max(2600, heat(bv))) / 5772) ** 4
 /** The colour a star's light looks to the eye, pushed a little so the differences show. */
 export function glow(bv: number): string {
   const stops: [number, [number, number, number]][] = [[-0.3, [150, 182, 255]], [0, [196, 214, 255]], [0.4, [248, 246, 255]], [0.65, [255, 238, 208]], [1, [255, 208, 150]], [1.5, [255, 172, 104]], [2, [255, 138, 78]]]
@@ -93,7 +97,7 @@ export function starBody(c: Catalogue, star: Star): Body {
       ['Gives off', light >= 1 ? `${digits(light, light < 10 ? 1 : 0)} times the Sun's light` : `${digits(light * 100, light < 0.01 ? 3 : 1)}% of the Sun's light`],
       ['By eye', star.mag <= 6 ? 'Visible in a dark sky' : 'Too faint without a telescope'],
     ],
-    mapNote: `Its place comes from ESA's ${star.by} mission. Its size and heat are estimates from its colour and brightness, and its surface is imagined.`,
+    mapNote: `Its place comes from ${star.by === 'the Exoplanet Archive' ? "NASA's Exoplanet Archive" : `ESA's ${star.by} mission`}. Its size and heat are estimates from its colour and brightness, and its surface is imagined.`,
   }
 }
 

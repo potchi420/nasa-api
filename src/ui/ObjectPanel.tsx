@@ -148,6 +148,20 @@ function SunPart({ day, data, sunPhoto }: Props) {
   )
 }
 
+function Planets({ space, star, day, onSelect }: { space: Space; star: string; day: string; onSelect: (id: string) => void }) {
+  const worlds = space.worldsOf(star), known = worlds.filter((w) => w.found <= day.slice(0, 7)).length
+  return (
+    <>
+      <Heading>{worlds.length === 1 ? 'Its planet' : `Its ${worlds.length} planets`}</Heading>
+      <ul className="space-y-1.5">
+        {worlds.map((w) => <li key={w.id}><button type="button" className="quiet" onClick={() => onSelect(w.id)}>{w.name}</button> <span className="text-sm text-dust">{w.radius ? `${round(w.radius, 1)} times Earth's width` : ''}</span></li>)}
+      </ul>
+      <button type="button" className="go mt-4" onClick={() => space.showSystem(star)}>{worlds.length === 1 ? 'See its orbit' : 'See them all'}</button>
+      <p className="mt-3 text-sm text-dust">{known < worlds.length ? `On ${formatDay(day)}, ${known === 0 ? 'nobody knew of any of them' : `only ${known} had been found`}. ` : ''}The pale green band is roughly where water could be liquid.</p>
+    </>
+  )
+}
+
 /** Looking far away is looking back in time. */
 function StarPart({ star, onDay }: { star: Star; onDay: (day: string) => void }) {
   const left = new Date(Date.now() - star.ly * 31_557_600_000), day = left.toISOString().slice(0, 10)
@@ -195,6 +209,8 @@ export default function ObjectPanel(props: Props) {
         {here && fromSun != null && fromSun > 1e7 && fromSun < 1e11 && <><dt>From the Sun</dt><dd>{fromSun < 1.5 * AU ? distanceText(fromSun) : `${round(fromSun / AU, fromSun > 5 * AU ? 1 : 2)} times Earth's distance`}</dd></>}
       </dl>
       {star && <StarPart star={star} onDay={onDay} />}
+      {star && space && space.worldsOf(id).length > 0 && <Planets space={space} star={id} day={day} onSelect={onSelect} />}
+      {space?.worldInfo(id) && day.slice(0, 7) < space.worldInfo(id)!.found && <p className="mt-5">On {formatDay(day)}, nobody knew it was there.</p>}
       {id === 'earth' && <EarthPart {...props} />}
       {id === 'sun' && <SunPart {...props} />}
       {id === 'mars' && (

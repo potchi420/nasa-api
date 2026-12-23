@@ -24,7 +24,7 @@ Open http://localhost:5173. Copy `.env.example` to `.env` and add a free key fro
 | `npm run data:archive` | Fetch the archive lists again (spacewalks, patents, software and so on) |
 | `npm run data:belt` | Fetch the asteroid belt again |
 
-Two Python scripts prepare the heavy files from downloads listed at the top of each: `scripts/build-maps.py` (surface maps, terrain, clouds, rings) and `scripts/build-stars.py` (stars).
+Two Python scripts prepare the heavy files from downloads listed at the top of each: `scripts/build-maps.py` (surface maps, terrain, clouds, rings) and `scripts/build-stars.py` (stars and their planets).
 
 ## Controls
 
@@ -52,7 +52,7 @@ Also `GET /api/weather/YYYY-MM-DD?lat=&lon=`, `/api/archive/flybys` and `/api/ar
 
 Positions of planets and moons are calculated. Spacecraft paths come from JPL Horizons. Sizes and distances are to scale. Small asteroids are drawn as plain rocks, and craft without a light NASA model get a simple stand-in; the panel says so in both cases.
 
-Mountains and craters on the Moon and Mars come from laser height maps and are to scale. On days with no satellite photo, Earth wears the clouds of 20 March 2020. Stars are at their measured distances, but their sizes and temperatures are estimates and their surfaces are imagined. Their slow drift over the years is left out.
+Mountains and craters on the Moon and Mars come from laser height maps and are to scale. On days with no satellite photo, Earth wears the clouds of 20 March 2020. Stars are at their measured distances, but their sizes and temperatures are estimates and their surfaces are imagined. Their slow drift over the years is left out. Planets of other stars have measured sizes, years and distances where known, with NASA's estimates filling some gaps. Their looks, the tilt of their orbits and where they are along them are imagined.
 
 Phones and computers with little memory get smaller maps and a lighter space station.
 

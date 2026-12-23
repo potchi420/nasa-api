@@ -382,6 +382,55 @@ void main(){
   #include <colorspace_fragment>
 }`
 
+/** A planet nobody has seen: colours and patterns chosen from its size and warmth. */
+export const WORLD_FRAGMENT = /* glsl */ `
+${DEPTH_F}
+uniform float uTime, uLook, uSeed; uniform vec3 uSun, uLow, uHigh, uStar;
+varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vWorld;
+${NOISE}
+void main(){
+  #include <logdepthbuf_fragment>
+  vec3 n = normalize(vNormalW), p = vLocal + uSeed * 40.;
+  vec3 color, own = vec3(0.); float gas = 0.;
+  if (uLook > 3.5) {
+    // Gas: bands that meander, with a few storms.
+    gas = 1.;
+    float bend = fbm(p * vec3(2.5, 5., 2.5) + uTime * .004) - .5;
+    float lat = vLocal.y + bend * (uLook < 4.5 ? .03 : .11);
+    float band = fbm(vec3(lat * (uLook < 4.5 ? 4. : 11.) + uSeed * 9., 2., 7.)), fine = noise(vec3(lat * 60., p.xz * 2.5));
+    color = mix(uLow, uHigh, smoothstep(.25, .72, band + (fine - .5) * (uLook < 4.5 ? .05 : .22)));
+    if (uLook > 5.5) own = uLow * vec3(1.6, .35, .12) * smoothstep(.45, .8, fbm(p * 4.)) * .6;
+  } else {
+    float land = fbm(p * 2.2), rough = fbm(p * 9.), grit = fbm(p * 27.);
+    n = normalize(n + (vec3(noise(p * 14.), noise(p * 14. + 5.), noise(p * 14. + 11.)) - .5) * .35);
+    float mask = smoothstep(.44, .56, land * .8 + rough * .2);
+    if (uLook < .5) { color = uLow * (.7 + rough); own = uHigh * smoothstep(.055, .0, abs(rough - .5)) * smoothstep(.35, .6, land) * 1.5; }
+    else if (uLook < 1.5) color = mix(uLow, uHigh, mask) * (.55 + grit * .9);
+    else if (uLook < 2.5) {
+      color = mix(uHigh * .55, uLow * (.6 + grit * .9), mask);
+      color = mix(color, vec3(.92), smoothstep(.52, .72, fbm(p * vec3(3.2, 5., 3.2) + uTime * .003)) * .8);
+      color = mix(color, vec3(.9, .94, .97), smoothstep(.8, .9, abs(vLocal.y) + rough * .12));
+    } else color = mix(uHigh, uLow, smoothstep(.06, .0, abs(rough - .5)) * .8) * (.8 + grit * .3);
+  }
+  float facing = dot(n, uSun), light = gas > .5 || (uLook > 1.5 && uLook < 2.5) ? smoothstep(-.1, 1., facing) : max(facing, 0.);
+  float night = 1. - smoothstep(-.1, .3, facing);
+  float rim = pow(1. - max(dot(normalize(vNormalW), normalize(-vWorld)), 0.), 3.) * max(facing, 0.) * (gas > .5 || uLook > 1.5 ? .5 : .1);
+  gl_FragColor = vec4(color * uStar * (light * 1.25) + color * .014 + uHigh * rim + own * (gas > .5 ? night : .4 + night * .6), 1.);
+  #include <colorspace_fragment>
+}`
+
+/** The band around a star where water could be liquid. */
+export const ZONE_FRAGMENT = /* glsl */ `
+${DEPTH_F}
+uniform float uAlpha, uInner; varying vec3 vLocal; varying vec2 vUv; varying vec3 vWorld; varying vec3 vNormalW;
+void main(){
+  #include <logdepthbuf_fragment>
+  float r = length(vUv - .5) * 2.;
+  float edge = smoothstep(uInner, uInner + .1, r) * smoothstep(1., .86, r);
+  gl_FragColor = vec4(vec3(.42, .78, .74), edge * .3 * uAlpha);
+  #include <colorspace_fragment>
+}`
+
 /** How far light from the chosen day has travelled. */
 export const BUBBLE_FRAGMENT = /* glsl */ `
 ${DEPTH_F}

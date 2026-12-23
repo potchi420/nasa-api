@@ -4,10 +4,10 @@ import { BODIES } from '../space/bodies'
 import type { Space } from '../space/engine'
 import { setState, useSpace } from '../space/store'
 
-const KIND: Record<string, string> = { star: 'Star', planet: 'Planet', dwarf: 'Dwarf planet', moon: 'Moon', craft: 'Spacecraft', asteroid: 'Asteroid', comet: 'Comet', satellite: 'Satellite', flyby: 'Passing asteroid', distant: 'Star' }
+const KIND: Record<string, string> = { star: 'Star', planet: 'Planet', dwarf: 'Dwarf planet', moon: 'Moon', craft: 'Spacecraft', asteroid: 'Asteroid', comet: 'Comet', satellite: 'Satellite', flyby: 'Passing asteroid', distant: 'Star', exoplanet: 'Planet of another star' }
 const FIRST = ['sun', 'earth', 'moon', 'mars', 'jupiter', 'saturn', 'pluto', 'voyager-1', 'webb', 'cassini', 'halley', 'apophis']
 /** Stars worth offering before anyone types. */
-const FIRST_STARS = ['star-proxima-centauri', 'star-sirius', 'star-betelgeuse']
+const FIRST_STARS = ['star-proxima-centauri', 'star-trappist-1', 'star-sirius', 'star-betelgeuse']
 
 function Search({ onSelect, space }: { onSelect: (id: string) => void; space: Space | null }) {
   const id = useId()
@@ -22,7 +22,8 @@ function Search({ onSelect, space }: { onSelect: (id: string) => void; space: Sp
     if (!q) return [...FIRST.map((f) => BODIES.find((b) => b.id === f)!), ...(stars ?? [])]
     const here = [...BODIES, ...(space?.visitors ?? [])].filter((b) => `${b.name} ${b.aliases ?? ''} ${b.parent ?? ''} ${b.id} ${KIND[b.kind]}`.toLowerCase().includes(q))
       .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q))).slice(0, 12)
-    return [...here, ...(stars ?? []).slice(0, Math.max(5, 14 - here.length))]
+    const worlds = (space?.findWorlds(q) ?? []).map((w) => ({ id: w.id, name: w.name, kind: 'exoplanet' as const }))
+    return [...here, ...(stars ?? []).slice(0, Math.max(5, 14 - here.length)), ...worlds.slice(0, 8)]
     // The day matters because satellites and passing asteroids come and go.
   }, [text, space, day, open])
 
