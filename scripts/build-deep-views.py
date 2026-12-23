@@ -4,7 +4,7 @@
 
 Run build-deep-sky.py first; <folder> is the same one, and also needs supernovae.xml (HEASARC's asiagosn table, the Asiago
 Supernova Catalogue, as VOTable). Needs Pillow and numpy. Asks the CDS HiPS service for the same
-patch of sky in visible light (SDSS, else DSS2), infrared (WISE) and ultraviolet (GALEX), keeping answers in the cache folder.
+patch of sky in visible light (SDSS, else DSS2 or Pan-STARRS), infrared (WISE) and ultraviolet (GALEX), keeping answers in the cache folder.
 NASA's photos can be turned any way, so each is matched against the survey picture to find how it lies on the sky.
 
 Writes public/textures/deep/<id>-<view>.webp, north up, and public/data/deep-shapes.json:
@@ -27,7 +27,8 @@ from PIL import Image, ImageFilter
 from votable import read_votable
 
 src, cache = sys.argv[1].rstrip('/') + '/', sys.argv[2].rstrip('/') + '/'
-HIPS = {'sdss': 'CDS/P/SDSS9/color', 'dss': 'CDS/P/DSS2/color', 'infrared': 'CDS/P/allWISE/color', 'ultraviolet': 'CDS/P/GALEXGR6_7/color'}
+HIPS = {'sdss': 'CDS/P/SDSS9/color', 'dss': 'CDS/P/DSS2/color', 'infrared': 'CDS/P/allWISE/color', 'ultraviolet': 'CDS/P/GALEXGR6_7/color',
+        'panstarrs': 'CDS/P/PanSTARRS/DR1/color-z-zg-g', 'hydrogen': 'CDS/P/PanSTARRS/DR1/color-i-r-g'}
 SIZE = 320
 rows = {r[0]: r for r in json.load(open('public/data/deep-sky.json', encoding='utf8'))}
 GALAXY = ('spiral', 'elliptical', 'galaxy', 'dwarf')
@@ -60,7 +61,7 @@ SPOTS = {
     'm77': [('Black hole', None, 'A giant black hole that is feeding, hidden behind a thick ring of dust.', 'hole')], 'm84': [('Black hole', None, HOLE.format('a billion'), 'hole')],
     'centaurus-a': [('Black hole', None, HOLE.format('55 million') + ' It throws out jets far longer than the galaxy.', 'hole')],
     'm42': [('Trapezium', (83.8186, -5.3897), 'Four young, hot stars that light up most of this cloud.', 'stars')], 'm1': [('Pulsar', (83.6331, 22.0145), 'The crushed core of the star that exploded. It is about 20 km wide and spins 30 times a second.', 'pulsar')],
-    'm57': [('Dying star', None, 'What is left of the star that threw off this gas.', 'star')], 'helix': [('Dying star', None, 'What is left of the star that threw off this gas.', 'star')], 'm27': [('Dying star', None, 'What is left of the star that threw off this gas.', 'star')],
+    'm57': [('Dying star', (283.39624, 33.02913), 'What is left of the star that threw off this gas.', 'star')], 'helix': [('Dying star', (337.41061, -20.83715), 'What is left of the star that threw off this gas.', 'star')], 'm27': [('Dying star', (299.90158, 22.72104), 'What is left of the star that threw off this gas.', 'star')],
     'm16': [('Pillars of Creation', (274.706, -13.843), 'The towers of gas in the famous Hubble photo. The tallest is about four light-years high.', 'stars')], 'lmc': [('Tarantula Nebula', (84.68, -69.1), 'The biggest star nursery near us.', 'stars')],
 }
 # Stories for the best-known supernovae, and the day they were found where the catalogue gives their brightest day.
@@ -76,7 +77,7 @@ MONTHS = 'January February March April May June July August September October No
 
 
 # Photos to match against a survey picture, and which light to compare in. All of these were checked by eye.
-MATCH = {'m31': 'ultraviolet', 'm33': 'ultraviolet', 'm81': 'ultraviolet', 'm51': '', 'm101': '', 'm104': '', 'm1': '', 'horsehead': '', 'helix': '', 'cartwheel': '', 'antennae': ''}
+MATCH = {'m31': 'ultraviolet', 'm33': 'ultraviolet', 'm81': 'ultraviolet', 'm51': '', 'm101': '', 'm104': '', 'm1': '', 'horsehead': '', 'helix': '', 'cartwheel': '', 'antennae': '', 'm57': 'hydrogen'}
 # Placed by hand: width, turn, shift west and north, in degrees. Orion is too bright for the survey, so that went by its Trapezium stars and
 # the small nebula M43. The photo of M82 shows so much gas that matching made it too big.
 PLACED = {'m42': (0.5, 0, 0.056, 0.027), 'm82': (0.243, 354, 0.0035, -0.009)}
@@ -155,6 +156,11 @@ def without_stars(im, middle, yellow):
     return im * (1 - mask) + usual * mask
 
 
+def teal(im):
+    """In the Pan-STARRS picture of hydrogen's red light, green is hydrogen and blue is oxygen. Eyes see those as red and blue-green."""
+    return np.stack([im[..., 1] * 0.95, im[..., 2] * 0.55 + im[..., 1] * 0.12, im[..., 2] * 0.85], axis=-1)
+
+
 def clean(im, tilt, turn, radius, field, soft):
     """Takes the sky background away and fades to nothing outside the galaxy, so loose stars don't end up in its disc."""
     edge = np.concatenate([im[:10].reshape(-1, 3), im[-10:].reshape(-1, 3)])
@@ -223,14 +229,20 @@ for key, r in rows.items():
     ra, dec, wide = r[3], r[4], math.degrees(r[6] / r[5])
     field = FIELD.get(key) or wide * (1.5 if kind in GALAXY else 1.2)
     want[key] = (ra, dec, wide, field)
-    surveys = ['sdss', 'dss', 'infrared', 'ultraviolet'] if kind in GALAXY else ['dss', 'sdss'] if key in MATCH or not r[7] else []
+    surveys = ['sdss', 'dss', 'infrared', 'ultraviolet'] if kind in GALAXY else ['hydrogen'] if key in ('m27', 'm57') else ['dss', 'sdss'] if key in MATCH or not r[7] else []
+    if key == 'm83':
+        surveys.append('panstarrs')
     jobs += [(key, s, ra, dec, field) for s in surveys]
 with concurrent.futures.ThreadPoolExecutor(5) as pool:
     sky = {(j[0], j[1]): im for j, im in zip(jobs, pool.map(lambda j: ask(*j), jobs))}
 
 shapes, total = {}, 0
 def sky_view(key):
-    """The best visible-light picture. SDSS has truer colours, but it is patchy on big galaxies and turns bright gas green."""
+    """The best visible-light picture. SDSS has truer colours, but it is patchy on big galaxies and turns bright gas green. DSS burns out on bright things."""
+    if key == 'm83':
+        return sky[(key, 'panstarrs')]
+    if key == 'm27':
+        return teal(without_stars(sky[(key, 'hydrogen')], 0, False))
     big = rows[key][2] in GALAXY and want[key][2] > 0.8
     return sky.get((key, 'dss')) if sky.get((key, 'sdss')) is None or big or key in ('m16', 'm17', 'm20', 'm78', 'm42') else sky[(key, 'sdss')]
 
@@ -276,7 +288,7 @@ for key, (ra, dec, wide, field) in want.items():
         for name, im in (('visible', visible), ('infrared', get('infrared')), ('ultraviolet', get('ultraviolet'))):
             if im is None or (name == 'visible' and r[7]) or (im.mean() < 1.5) or (key, name) in HOLES:
                 continue
-            if mode in ('disc', 'edge') and key != 'lmc':
+            if mode in ('disc', 'edge') and key != 'lmc' and not (key == 'm83' and name == 'visible'):
                 im = without_stars(im, 0.12, name == 'ultraviolet')
             if key == 'lmc' and name == 'visible':
                 # Its plates were not all exposed alike, which shows as brown patches.

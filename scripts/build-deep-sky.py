@@ -41,7 +41,7 @@ PHOTO = {
     'm8': ('GSFC_20171208_Archive_e001955', (0, 0, 1, 1), 0.06), 'horsehead': ('PIA16008', (0, 0, 1, 1), 0.11), 'cosmic-cliffs': ('carina_nebula', (0, 0, 1, 1), 0.122), 'helix': ('PIA07902', (0.12, 0, 0.88, 0.8), 0.9),
     'rosette': ('PIA13126', (0, 0, 1, 1), 1.9), 'cassiopeia-a': ('PIA03519', (0, 0, 1, 1), 0.13), 'southern-ring': ('southern_ring_nebula', (0.02, 0.02, 0.485, 0.98), 0.03), 'tarantula': ('GSFC_20171208_Archive_e002020', (0, 0, 1, 1), 0.5),
     'smc': ('PIA25164', (0, 0, 1, 1), 5.2), 'cartwheel': ('PIA03296', (0.33, 0.1, 0.92, 0.72), 0.024), 'antennae': ('GSFC_20171208_Archive_e001327', (0, 0, 1, 1), 0.055),
-    'stephans-quintet': ('PIA04201', (0.21, 0.03, 0.78, 0.84), 0.045), 'veil': ('GSFC_20171208_Archive_e000607', (0, 0, 1, 1), 0.05),
+    'stephans-quintet': ('PIA04201', (0.21, 0.03, 0.78, 0.84), 0.045), 'veil': ('GSFC_20171208_Archive_e000607', (0, 0, 1, 1), 0.05), 'm57': ('PIA14443', (0.03, 0, 0.96, 0.92), 0.0315),
 }
 ABOUT = {
     'm42': 'The nearest big nursery of stars. You can see it by eye as a fuzzy patch below Orion\'s belt.', 'm1': 'The wreck of a star that people saw explode in 1054.', 'm31': 'The nearest large galaxy. It is heading our way and may merge with ours in several billion years.',

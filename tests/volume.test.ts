@@ -1,5 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { depthOf, raise, spotAt, type Shape } from '../src/space/volume'
+import { depthOf, half16, raise, smoothUp, spotAt, windOf, type Shape } from '../src/space/volume'
 
 const n = 48
 /** A round, evenly lit picture. */
@@ -33,5 +34,40 @@ describe('lifting pictures into space', () => {
     const s = shape('cloud'), a = raise(round(), n, s, s.views[0], 5), b = raise(round(), n, s, s.views[0], 5)
     expect(a.count).toBeLessThan(n * n)
     expect(a.at).toEqual(b.at)
+  })
+  it('finds which way the arms wind, and how tightly', () => {
+    for (const wind of [2, -1.6]) expect(windOf((a, b) => 1 + Math.cos(2 * (Math.atan2(b, a) - wind * Math.log(Math.hypot(a, b)))), 1) / wind).toBeCloseTo(1, 0)
+  })
+  it('keeps foreground stars out of a round galaxy', () => {
+    const px = round()
+    px.set([255, 255, 255, 255], (Math.round(n / 2) * n + Math.round(n * 0.8)) * 4)
+    const s = shape('ball'), { face } = raise(px, n, s, s.views[0], 5), at = Math.round(0.6 * face!.wide)
+    expect(face!.rgba[at * 4 + 2]).toBeLessThan(90)
+  })
+  it('makes a coarse map finer without changing its heights', () => {
+    const flat = smoothUp(new Float32Array(25).fill(0.7), 5, 3), slope = smoothUp(Float32Array.from({ length: 36 }, (_, i) => i % 6), 6, 4)
+    for (const v of flat) expect(v).toBeCloseTo(0.7, 5)
+    expect(slope[12 * 24 + 13] - slope[12 * 24 + 12]).toBeCloseTo(0.25, 5)
+  })
+  it('writes numbers the way graphics cards read them', () => {
+    expect([0, 1, 0.5, -2, 1.3, 0.99999].map(half16)).toEqual([0, 0x3c00, 0x3800, 0xc000, 0x3d33, 0x3c00])
+  })
+})
+
+describe('the shapes of real galaxies and nebulae', () => {
+  const read = (name: string) => JSON.parse(readFileSync(`public/data/${name}.json`, 'utf8'))
+  const shapes: [string, Shape][] = Object.entries(read('deep-shapes')), known = new Map(read('deep-sky').map((r: string[]) => [r[0], r[7]]))
+  it('has a picture for every kind of light', () => {
+    for (const [id, s] of shapes) {
+      expect(s.views.length, id).toBeGreaterThan(0)
+      for (const [light] of s.views) expect(light === 'photo' ? known.get(id) : existsSync(`public/textures/deep/${id}-${light}.webp`), `${id} ${light}`).toBeTruthy()
+    }
+  })
+  it('puts places inside and gives real days', () => {
+    for (const [id, s] of shapes) for (const [name, west, north, about, , day] of s.spots) {
+      expect(Math.hypot(west, north), `${id} ${name}`).toBeLessThan(1.6)
+      expect(about.length).toBeGreaterThan(10)
+      if (day) expect(day >= '1900-01-01' && !Number.isNaN(Date.parse(day)), `${id} ${name}`).toBe(true)
+    }
   })
 })

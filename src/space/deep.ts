@@ -49,6 +49,18 @@ export function burstOf(b: Burst, i: number): { deep: Deep; body: Body } {
 }
 export const lastedText = (s: number) => (s < 1.95 ? `${Number(s.toPrecision(2))} seconds` : `${Math.round(s).toLocaleString('en')} seconds`)
 
+/** What is real about the way it looks, and what is not. */
+function noteFor({ kind, picture, shape }: Deep): string {
+  if (shape) {
+    const depth = shape.mode === 'disc' ? `The depth is worked out from how tilted it looks, about ${shape.tilt} degrees, and which edge is nearer is partly a guess.`
+      : shape.mode === 'edge' ? 'We only see this one from the side, so its arms are made up.'
+      : shape.mode === 'ball' ? 'The depth assumes it is as deep as it is wide.' : 'Nobody has measured its depth in this detail, so that part is a guess.'
+    return `Built from real telescope pictures, and from Earth's side it looks like them. ${depth} Up close, the single stars and the finest clouds are made up${shape.spots.length ? ', and the places inside are drawn far bigger than they are' : ''}.`
+  }
+  if (picture) return "A real NASA photo. It is flat and turns to face you, because nobody has seen the other side. Its colours bring out gases and kinds of light that eyes can't see, and its size is approximate."
+  return kind === 'home' ? 'Its shape, size and our place in it are real. Each dot is a stand-in, not a real star.' : 'Its place and size are real. What you see is a model of its kind, not a photo.'
+}
+
 export function deepBody(d: Deep): Body {
   const ago = 2026 - d.ly
   return {
@@ -60,8 +72,7 @@ export function deepBody(d: Deep): Body {
         ['Its light', ago > -3000 ? `Set out around ${ago > 0 ? `the year ${Math.round(ago / 50) * 50}` : `${Math.round(-ago / 100) * 100 || 100} BC`}` : `Set out about ${vast(d.ly)} years ago`],
       ] as [string, string][]),
     ],
-    mapNote: d.shape ? (/disc|edge/.test(d.shape.mode) ? `Built from real telescope pictures. From Earth's side it looks just like them. The depth is worked out from how tilted it looks from here${d.shape.mode === 'disc' ? `, about ${d.shape.tilt} degrees` : ''}, and which edge is nearer is partly a guess.` : d.shape.mode === 'ball' ? "Built from real telescope pictures. From Earth's side it looks just like them. The depth assumes it is as deep as it is wide." : "Built from a real telescope picture. From Earth's side it looks just like it. Nobody has measured the depth in this detail, so that part is a guess.") : d.picture ? "A real NASA photo. It is flat and turns to face you, because nobody has seen the other side. Its colours bring out gases and kinds of light that eyes can't see, and its size is approximate."
-      : d.kind === 'home' ? 'Its shape, size and our place in it are real. Each dot is a stand-in, not a real star.' : 'Its place and size are real. What you see is a model of its kind, not a photo.',
+    mapNote: noteFor(d),
     photos: d.name.replace(/^Messier /, 'M'),
   }
 }
