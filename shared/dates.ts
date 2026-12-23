@@ -21,5 +21,6 @@ export const noon = (day: string) => new Date(`${day}T12:00:00Z`)
 export const daysBetween = (a: string, b: string) =>
   Math.round((noon(b).getTime() - noon(a).getTime()) / 86_400_000)
 
-export const formatDay = (day: string) =>
-  noon(day).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+// Kept, because making one takes longer than using it, and the date can change on every frame.
+const LONG = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+export const formatDay = (day: string) => LONG.format(noon(day))

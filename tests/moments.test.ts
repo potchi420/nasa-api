@@ -25,6 +25,13 @@ describe('moments', () => {
     const data = { ...LOADING, asteroids: { status: 'exact', day: '1998-07-14', data: [asteroid] } } as DayData
     expect(buildMoments('1998-07-14', data, none, '2026-12-22')[0]).toMatchObject({ id: 'flyby', focus: 'flyby:2000 AA' })
   })
+  it('sends you to the Moon for the walks that were there', () => {
+    const walk = (t: string, d: string, v: string, h: string, s = '') => ({ t, d, v, h, s })
+    const spacewalks = [walk('David Scott, James Irwin', '1971-08-02', 'Apollo 15', '4:49'), walk('David Scott, James Irwin', '1971-08-02', 'Apollo 15', '0:05', 'Jettison suit backpacks'), walk('Al Worden', '1971-08-05', 'Apollo 15', '0:39', 'First transearth EVA'), walk('Ed White', '1965-06-03', 'Gemini IV', '0:36')]
+    const on = (day: string) => buildMoments(day, LOADING, { ...none, spacewalks }, '2026-12-22').filter((m) => m.id.startsWith('walk'))
+    expect(on('1971-08-02')).toMatchObject([{ focus: 'moon', title: 'Two people walked on the Moon', text: 'David Scott and James Irwin of Apollo 15 were outside for 4 h 49 min.' }])
+    expect(on('1971-08-05')).toMatchObject([{ focus: 'earth', title: 'Someone was outside', text: 'Al Worden went on a spacewalk that lasted 39 min from Apollo 15.' }])
+  })
   it('ignores a fireball from another day', () => {
     const fire = { time: '1998-08-30T00:20:12Z', lat: 1, lon: 1, energyKt: 50, altitudeKm: null, daysAway: 47 }
     const data = { ...LOADING, fireball: { status: 'nearby', day: '1998-08-30', data: fire } } as DayData

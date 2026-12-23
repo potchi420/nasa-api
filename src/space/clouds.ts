@@ -64,6 +64,9 @@ export function skyAxes(at: Vec): [Vec, Vec, Vec] {
   return [west, cross(home, west), home]
 }
 
+/** The picture of our own galaxy looks down on it from the north, with the Sun below the middle. All others were taken from here. */
+export const axesOf = (d: Deep): [Vec, Vec, Vec] => (d.kind === 'home' ? [unit(cross(GALAXY_CENTRE, GALAXY_NORTH)), GALAXY_CENTRE, GALAXY_NORTH] : skyAxes(d.at))
+
 /** 64 random clouds a side, and 32 larger ones, for the fog. */
 let noise: Data3DTexture | null = null
 function clouds(): Data3DTexture {
@@ -112,7 +115,7 @@ function insideOf(shape: Shape) {
   }
   const uniforms = { ...place, uBoxes: { value: new Vector3(1, 1, 1) }, uWeights: { value: new Vector3() }, uDpr: { value: dpr() }, uAlpha: { value: 0 } }
   const points = behind(new Points(stars(), starsMaterial(uniforms)))
-  const thick = { ...place, uFacing: { value: new Matrix3() }, uLens: { value: new Vector4() }, uClose: { value: 1 }, uBand: { value: new Vector4(...(shape.band ? frameOf({ ...shape, mode: 'disc', tilt: shape.band[0], turn: shape.band[1] })[2] : [0, 0, 0]), shape.band?.[2] ?? 0) }, uWind: { value: 2 }, uSheets: { value: blank as Texture }, uShares: { value: blank as Texture }, uNoise: { value: null as Data3DTexture | null } }
+  const thick = { ...place, uFacing: { value: new Matrix3() }, uLens: { value: new Vector4() }, uClose: { value: 1 }, uBand: { value: new Vector4(...(shape.band ? frameOf({ ...shape, mode: 'disc', tilt: shape.band[0], turn: shape.band[1] })[2] : [0, 0, 0]), shape.band?.[2] ?? 0) }, uHole: { value: shape.band?.[3] ?? 0 }, uWind: { value: 2 }, uSheets: { value: blank as Texture }, uShares: { value: blank as Texture }, uNoise: { value: null as Data3DTexture | null } }
   const cover = { uMap: { value: blank as Texture }, uAlpha: { value: 0 } }, fog = behind(new Mesh(SQUARE, coverMaterial(cover)))
   const mist = new Mesh(SQUARE, fogMaterial(thick)), apart = new Scene().add(mist), size = new Vector2()
   mist.frustumCulled = false
@@ -209,7 +212,7 @@ function spotGlobe(shape: Shape, spot: Spot, seed: number) {
 
 /** A galaxy or nebula lifted out of its pictures. */
 function volumeGlobe(d: Deep, shape: Shape): Globe {
-  const root = new Group(), sky = new Group(), [west, north, home] = skyAxes(d.at), radius = (d.across / 2) * LY
+  const root = new Group(), sky = new Group(), [west, north, home] = axesOf(d), radius = (d.across / 2) * LY
   sky.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(v3(west), v3(north), v3(home)))
   root.add(sky)
   const shared = { uDpr: { value: dpr() }, uReach: { value: 1 }, uAlpha: { value: 1 }, uGrow: { value: 1 }, uGlow: { value: 1 } }, flat = { value: 0 }

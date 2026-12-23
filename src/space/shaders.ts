@@ -367,6 +367,26 @@ void main(){ float a = smoothstep(.5, .08, length(gl_PointCoord - .5)); gl_FragC
 #include <colorspace_fragment>
 }`
 
+/** The same stars drawn out into lines while you race past them. Only the ones that really slide by grow long. */
+export const STREAK_VERTEX = /* glsl */ `
+attribute vec3 aColor; attribute float aAbs, aEnd; varying vec3 vColor;
+uniform float uLift, uFade; uniform vec3 uEye, uTrail;
+void main(){
+  vec3 now = position - uEye, then = now + uTrail;
+  float far = length(now), home = length(position);
+  float mag = aAbs + 5. * log(max(far, 1e-5) / 32.61564) / 2.302585 - uLift * (1. - smoothstep(115., 150., home));
+  float bright = clamp(pow(10., -.13 * (mag - 3.4)), 0., 1.3) * smoothstep(.02, .06, far) * smoothstep(9., 7., mag) * uFade;
+  // How long the line looks, in radians.
+  float apart = length(cross(normalize(now), normalize(then)));
+  bright *= smoothstep(.004, .02, apart) / (1. + apart * 2.2);
+  vColor = aColor * bright * (1. - aEnd);
+  gl_Position = projectionMatrix * viewMatrix * vec4(normalize(aEnd > .5 ? then : now) * 900., 1.);
+  if (bright < .012) gl_Position = vec4(2., 2., 2., 1.);
+}`
+export const STREAK_FRAGMENT = `varying vec3 vColor; void main(){ gl_FragColor = vec4(vColor, 1.);
+#include <colorspace_fragment>
+}`
+
 /** The surface of another star. */
 export const FAR_SUN_FRAGMENT = /* glsl */ `
 ${DEPTH_F}
@@ -516,7 +536,7 @@ void main(){
   gl_FragColor = vec4(texture2D(uMap, vUv).rgb * uAlpha + (grain - .5) / 255., 1.);
 }`
 export const FOG_FRAGMENT = /* glsl */ `
-uniform float uClose, uWind; uniform vec4 uMiddle, uBand; uniform sampler2D uSheets, uShares; varying vec3 vRay;
+uniform float uClose, uWind, uHole; uniform vec4 uMiddle, uBand; uniform sampler2D uSheets, uShares; varying vec3 vRay;
 ${PLACE}
 ${ROUND}
 ${ROUGH}
@@ -539,8 +559,16 @@ void main(){
         vec2 q = vec2(dot(h, u), dot(h, cross(uBand.xyz, u))); float w = 2.4 * log(r + .08), cw = cos(w), sw = sin(w); q = vec2(q.x * cw + q.y * sw, q.y * cw - q.x * sw);
         vec2 big = rough(vec3(q * .3, .3)), small = rough(vec3(q * 1.5, .7));
         float dust = smoothstep(1., .7, r) * smoothstep(.02, .2, r) * (.3 + .7 * smoothstep(.36, .6, big.x * .4 + big.y * .3 + small.x * .3));
-        veil = 1. - .9 * dust;
-        lane = dust * vec3(.2, .1, .05) + vec3(.3, .5, 1.) * pow(small.y, 8.) * smoothstep(.45, .8, r) * smoothstep(1., .85, r) * 1.5;
+        if (uHole > 0.) {
+          // Only the rim is dusty, and the flatter you look at it the more dust is in the way. The old stars inside it lie in a bright disc.
+          float slant = max(abs(dot(d, uBand.xyz)), .06), torn = smoothstep(.3, .62, big.x * .35 + big.y * .3 + small.x * .35);
+          dust = smoothstep(1., .93, r) * smoothstep(uHole - .05, uHole + .07, r) * (.35 + .85 * torn);
+          veil = exp(-dust * .5 / slant);
+          lane = (1. - veil) * vec3(.13, .075, .04) * (.5 + small.y) + ring(.12 + r * .35) * smoothstep(uHole + .02, uHole - .4, r) * (.1 + .05 * torn) / max(slant, .22);
+        } else {
+          veil = 1. - .9 * dust;
+          lane = dust * vec3(.2, .1, .05) + vec3(.3, .5, 1.) * pow(small.y, 8.) * smoothstep(.45, .8, r) * smoothstep(1., .85, r) * 1.5;
+        }
       } else cut = 1e9;
     }
     if (turn > 0.) for (int i = 0; i < 12; i++) {

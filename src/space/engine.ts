@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, AmbientLight, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
+  AdditiveBlending, AmbientLight, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, LineSegments, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
 } from 'three'
 import type { Asteroid, SatelliteTrack } from '../../shared/types'
 import { SATELLITES } from '../../shared/satellites'
@@ -12,13 +12,13 @@ import {
 import type { Burst } from '../day/data'
 import { burstOf, deepBody, GALAXY_CENTRE, GALAXY_NORTH, loadDeep, loadGalaxies, type Deep } from './deep'
 import { asideOf, type Light, type SpotLook } from './volume'
-import { deepGlobe, skyAxes, SPOT_SIZE } from './clouds'
+import { axesOf, deepGlobe, SPOT_SIZE } from './clouds'
 import { loadMap, makeGlobe, worldGlobe, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
 import { hasCloseUp, loadPatch } from './closeup'
 import { allLight, glow, loadStars, LY, starAt, starBody, type Catalogue, type Star } from './stars'
 import { loadWorlds, mildZone, planeNorth, readWorlds, worldAt, worldBody, type Systems, type World } from './worlds'
 import { loadPaths, pathAt, pathSpan } from './paths'
-import { GALAXY_FRAGMENT, GALAXY_VERTEX, ZONE_FRAGMENT, BALL_VERTEX, BUBBLE_FRAGMENT, BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX } from './shaders'
+import { GALAXY_FRAGMENT, GALAXY_VERTEX, ZONE_FRAGMENT, BALL_VERTEX, BUBBLE_FRAGMENT, BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX, STREAK_FRAGMENT, STREAK_VERTEX } from './shaders'
 import { FIRST_TIME, getState, LAST_TIME, momentOf, reducedMotion, setState, type Pin } from './store'
 import { Orbit, Path } from './trails'
 
@@ -53,21 +53,40 @@ interface Node {
 interface Flight {
   from: Vec; fromNode: string; to: string; start: number; duration: number
   r0: number; r1: number; w0: number; w1: number; span: number; length: number
-  yaw0: number; yaw1: number; pitch0: number; pitch1: number
+  yaw0: number; yaw1: number; pitch0: number; pitch1: number; ease: (x: number) => number
 }
-export interface Aim { distance?: number; radius?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean; /** A point beside it to look at, in km from its centre. */ pivot?: Vec }
+export interface Aim {
+  distance?: number; radius?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean
+  /** A point beside it to look at, in km from its centre. */
+  pivot?: Vec
+  /** Milliseconds, for a flight that takes its time. */
+  duration?: number
+  /** Moment in time to arrive at. The clock runs there during the flight. */
+  when?: number
+  /** For a satellite: arrive at a moment of this day when the ground below it is in daylight. */
+  sunlit?: boolean
+}
+/** How the camera keeps moving on its own: radians a second around and up, and the share by which it backs away each second. */
+export type Drift = [around: number, up: number, away: number]
 
 const RHO = 1.35
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
+/** Gentler at its fastest, for long flights that are meant to be watched. */
+const glide = (x: number) => 0.5 - Math.cos(Math.PI * x) / 2
+/** Rushes off and takes a long time to settle, so the last laps of the planets can be followed. */
+const settleLate = (x: number) => (x < 0.12 ? (x / 0.12) ** 2 * 0.12 : 0.12 + 0.88 * (1 - (1 - (x - 0.12) / 0.88) ** 4))
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x))
 const smooth = (lo: number, hi: number, x: number) => { const t = clamp((x - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t) }
 
 export class Space {
   time = Date.now()
-  onFrame: ((time: number, speed: number) => void) | null = null
+  /** Called after every frame. */
+  readonly frames = new Set<(time: number, speed: number) => void>()
   onSurface: ((body: string, lat: number, lon: number) => void) | null = null
   onSelect: ((id: string) => void) | null = null
   onPin: ((pin: Pin) => void) | null = null
+  /** A click while a film plays. */
+  onTap: (() => void) | null = null
 
   private renderer: WebGLRenderer
   private scene = new Scene()
@@ -85,11 +104,14 @@ export class Space {
   private anchor: Vec = [0, 0, 0]
   private pivot: Vec = [0, 0, 0]
   private flight: Flight | null = null
-  private warp: { from: number; to: number; start: number; duration: number; then?: () => void } | null = null
+  private warp: { from: number; to: number; start: number; duration: number; then?: () => void; ease: (x: number) => number } | null = null
   private insets = { right: 0, bottom: 0, x: 0, y: 0 }
   private size = [1, 1]
   private dpr = Math.min(window.devicePixelRatio, 1.75)
   private last = performance.now()
+  /** What flights and films are timed by, in ms. It stands still while held, and never leaps when the computer hiccups. */
+  clock = 0
+  private held = false
   private slow = 0
   private touched = 0
   private dirty = true
@@ -102,6 +124,16 @@ export class Space {
   private abort = new AbortController()
   private observer: ResizeObserver
   private speed = 0
+  /** Milliseconds of clock since the last frame. */
+  private paced = 0
+  /** 0 at rest, 1 in the middle of a long flight. */
+  rush = 0
+  private flow = 0
+  private lens = HALF_TAN
+  private drift: Drift = [0, 0, 0]
+  private driftGoal: Drift = [0, 0, 0]
+  /** While a film plays it decides whether orbits are drawn, and names are out of sight. */
+  private film: { orbits: boolean } | null = null
   /** Enough screen and memory for the large maps? */
   private sharp = true
 
@@ -151,6 +183,7 @@ export class Space {
 
   dispose() {
     this.stopped = true
+    this.frames.clear()
     cancelAnimationFrame(this.frame)
     this.abort.abort()
     this.observer.disconnect()
@@ -242,9 +275,11 @@ export class Space {
       this.scene.add(node.path.line)
     }
     this.place()
-    if (!this.nodes.has(keep)) this.onSelect?.('earth')
+    if (!this.nodes.has(keep)) this.moveOn('earth')
     this.dirty = true
   }
+
+  private moveOn(id: string) { if (this.film) this.flyTo(id); else this.onSelect?.(id) }
 
   private alongTrack(track: SatelliteTrack, minute: number): Vec | null {
     const last = track.km.length / 3 - 1
@@ -345,6 +380,7 @@ export class Space {
       this.starPoints.renderOrder = -9
       this.starPoints.frustumCulled = false
       this.scene.add(this.starPoints)
+      this.addStreaks(places, colors, brightness)
       this.catalogue = found
       if (rows) {
         this.systems = readWorlds(rows, found)
@@ -376,7 +412,8 @@ export class Space {
     const rel = (node.rel = sub(node.at, eye)), far = length(rel)
     node.px = (node.body.radiusKm / far) * scale
     Object.assign(node, this.project(rel))
-    const general = d.kind === 'home' ? smooth(8000, 45_000, home) : smooth(5, 200, home)
+    // Our own galaxy takes over once the stars nearby have thinned out around you.
+    const general = d.kind === 'home' ? smooth(3000, 16_000, home) : smooth(5, 200, home)
     // Painted stand-ins stay in the background unless you came for them.
     const alpha = Math.max(general * (d.picture || d.kind === 'home' || focus === d.id || !/nebula|planetary|remnant/.test(d.kind) ? 1 : 0.3), d.kind !== 'home' && focus === d.id ? smooth(2, 30, node.px) : 0)
     if (alpha < 0.01) node.front = false
@@ -395,7 +432,7 @@ export class Space {
   fromEarth(id: string) { const node = this.nodes.get(id); if (node) this.flyTo(id, { direction: scale(node.at, -1) }) }
   /** From the axes of its picture (west, north, towards Earth) to those of space. */
   private outOf(node: Node, v: Vec): Vec {
-    const [west, north, home] = skyAxes(node.at)
+    const [west, north, home] = axesOf(this.deep.get(node.body.id)!)
     return add(add(scale(west, v[0]), scale(north, v[1])), scale(home, v[2]))
   }
   private inside(node: Node, spot: Vec): Vec { return scale(this.outOf(node, spot), node.body.radiusKm) }
@@ -408,7 +445,7 @@ export class Space {
   /** Tens of thousands of real galaxies, fetched the first time anyone leaves ours. */
   private drawGalaxies(eye: Vec) {
     const far = length(eye) / LY
-    this.backdrop.material.uniforms.uFade.value = 1 - smooth(4000, 60_000, far)
+    this.backdrop.material.uniforms.uFade.value = 1 - smooth(4000, 24_000, far)
     if (far > 20_000 && !this.galaxiesAsked) {
       this.galaxiesAsked = true
       void loadGalaxies().then((g) => {
@@ -539,8 +576,47 @@ export class Space {
     return node
   }
 
+  private streaks: LineSegments<BufferGeometry, ShaderMaterial> | null = null
+  private lastEye: Vec | null = null
+  /** Every star twice: where it is and where it was a moment ago. */
+  private addStreaks(places: Float32Array, colors: Float32Array, brightness: Float32Array) {
+    const twice = (from: Float32Array, size: number) => {
+      const to = new Float32Array(from.length * 2)
+      for (let i = 0; i < from.length / size; i++) for (let k = 0; k < size; k++) to[(i * 2) * size + k] = to[(i * 2 + 1) * size + k] = from[i * size + k]
+      return new BufferAttribute(to, size)
+    }
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', twice(places, 3))
+    geometry.setAttribute('aColor', twice(colors, 3))
+    geometry.setAttribute('aAbs', twice(brightness, 1))
+    geometry.setAttribute('aEnd', new BufferAttribute(Float32Array.from({ length: brightness.length * 2 }, (_, i) => i % 2), 1))
+    this.streaks = new LineSegments(geometry, new ShaderMaterial({
+      vertexShader: STREAK_VERTEX, fragmentShader: STREAK_FRAGMENT, depthTest: false, depthWrite: false, blending: AdditiveBlending,
+      uniforms: { uEye: { value: new Vector3() }, uTrail: { value: new Vector3() }, uLift: { value: 0 }, uFade: { value: 0 } },
+    }))
+    this.streaks.renderOrder = -9
+    this.streaks.frustumCulled = false
+    this.streaks.visible = false
+    this.scene.add(this.streaks)
+    void this.renderer.compileAsync(this.streaks, this.camera, this.scene)
+  }
+  private drawStreaks(eye: Vec, fade: number, lift: number) {
+    const lines = this.streaks, was = this.lastEye
+    this.lastEye = eye
+    if (!lines) return
+    const u = lines.material.uniforms, trail = u.uTrail.value as Vector3
+    // As if every frame were exposed for a tenth of a second.
+    const k = was && this.paced > 0 && this.flight ? 100 / this.paced / LY : 0
+    trail.lerp(new Vector3(was ? (eye[0] - was[0]) * k : 0, was ? (eye[1] - was[1]) * k : 0, was ? (eye[2] - was[2]) * k : 0), 0.4)
+    lines.visible = fade > 0.01 && trail.lengthSq() > 1e-6 && !reducedMotion()
+    u.uEye.value.set(eye[0] / LY, eye[1] / LY, eye[2] / LY)
+    u.uFade.value = fade * 0.8
+    u.uLift.value = lift
+  }
+
   private drawStars(eye: Vec) {
     const far = length(eye) / LY
+    this.drawStreaks(eye, 1 - smooth(2500, 15_000, far), 5.5 * smooth(0.5, 60, this.distance / LY))
     if (this.starPoints) {
       const u = this.starPoints.material.uniforms
       u.uEye.value.set(eye[0] / LY, eye[1] / LY, eye[2] / LY)
@@ -557,7 +633,7 @@ export class Space {
     this.bubble.material.uniforms.uAlpha.value = alpha
     const up = new Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion), r = years * LY
     const top = this.project([centre[0] + up.x * r, centre[1] + up.y * r, centre[2] + up.z * r])
-    const show = getState().labels && alpha > 0.3 && far > years * 1.05 && top.front && top.y > 84 && top.y < this.size[1] - 80
+    const show = getState().labels && !this.film && alpha > 0.3 && far > years * 1.05 && top.front && top.y > 84 && top.y < this.size[1] - 80
     this.bubbleLabel.style.visibility = show ? 'visible' : 'hidden'
     if (show) {
       this.bubbleLabel.textContent = `Light from ${new Date(this.time).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })} has reached this far`
@@ -639,15 +715,24 @@ export class Space {
       if (long) return (long * 0.75) / HALF_TAN / room
     }
     const radius = body.id === 'saturn' ? 137_000 : body.sizeM ? body.sizeM / 2000 : body.radiusKm
-    return (radius / HALF_TAN / room) * (body.id === 'saturn' ? 1.25 : this.deep.get(body.id)?.shape ? 1.12 : 1.45)
+    return (radius / HALF_TAN / room) * (body.id === 'saturn' ? 1.25 : this.deep.get(body.id)?.kind === 'home' ? 1.42 : this.deep.get(body.id)?.shape ? 1.12 : 1.45)
   }
 
   flyTo(id: string, aim: Aim = {}) {
     const node = this.nodes.get(id) ?? this.star(id)
     if (!node?.here) return
     if (this.systems.has(id)) this.openSystem(id)
+    const now = this.time
+    if (aim.sunlit && aim.when === undefined) aim = { ...aim, when: this.litTime(node) }
+    // Look at things the way they will stand on arrival.
+    if (aim.when !== undefined) { this.time = clamp(aim.when, FIRST_TIME, LAST_TIME); this.place() }
     const w1 = clamp(aim.distance ?? (aim.radius ? (aim.radius / HALF_TAN / this.room()) * 1.2 : this.framing(node.body)), this.smallest(node.body), FARTHEST)
     const view = this.bestView(node, aim)
+    if (aim.when !== undefined && !aim.instant && !reducedMotion() && Math.abs(this.time - now) > 60_000) {
+      this.warp = { from: now, to: this.time, start: this.clock, duration: (aim.duration ?? 2500) * 0.8, ease: glide }
+      this.time = now
+      this.place()
+    }
     const yaw1 = Math.atan2(view[0], view[2]), pitch1 = clamp(Math.asin(view[1]), -1.45, 1.45)
     const settle = () => { this.distance = this.goal = w1; this.yaw = yaw1; this.pitch = pitch1; this.anchor = add(node.at, this.pivot); this.flight = null }
     if (id !== getState().focus) setState({ light: this.deep.get(id)?.shape?.views[0][0] ?? 'photo' })
@@ -666,7 +751,8 @@ export class Space {
     let turn = yaw1 - this.yaw
     turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI
     this.flight = {
-      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: performance.now(), duration: clamp(900 + long * 170, 1100, node.body.kind === 'distant' || node.body.kind === 'exoplanet' || node.body.kind === 'deep' || w0 > LY / 50 ? 7000 : 4600),
+      ease: aim.duration ? glide : ease,
+      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: this.clock, duration: aim.duration ?? clamp(900 + long * 170, 1100, node.body.kind === 'distant' || node.body.kind === 'exoplanet' || node.body.kind === 'deep' || w0 > LY / 50 ? 7000 : 4600),
       r0, r1, w0, w1, span, length: long, yaw0: this.yaw, yaw1: this.yaw + turn, pitch0: this.pitch, pitch1,
     }
   }
@@ -705,6 +791,21 @@ export class Space {
     return unit([away[0] + tilt[0] * 0.3 + sun[0] * 0.25, away[1] + tilt[1] * 0.3 + sun[1] * 0.25, away[2] + tilt[2] * 0.3 + sun[2] * 0.25])
   }
 
+  /** When, on this day, a satellite starts its way over sunlit ground. The clock runs fast, so the next ten minutes count too. */
+  private litTime(node: Node): number | undefined {
+    if (node.body.kind !== 'satellite') return undefined
+    // Satellites are placed around where Earth is now, whatever time you ask for.
+    const start = Math.floor(this.time / DAY_MS) * DAY_MS, home = this.nodes.get('earth')!.at, noon = unit(scale(home, -1))
+    const height = (t: number) => { const at = node.move(t); return at ? dot(unit(sub(at, home)), noon) : -1 }
+    let best: number | undefined, least = 0.6
+    for (let t = start; t < start + DAY_MS - 600_000; t += 120_000) {
+      // At noon the ground would have no shadows.
+      const off = Math.abs(Math.min(height(t), height(t + 600_000)) - 0.76)
+      if (off < least) { least = off; best = t }
+    }
+    return best
+  }
+
   zoom(factor: number) {
     const body = this.nodes.get(getState().focus)!.body
     this.goal = clamp(this.goal * factor, this.smallest(body), FARTHEST)
@@ -712,17 +813,44 @@ export class Space {
   }
   orbitBy(yaw: number, pitch: number) { this.spin[0] += yaw; this.spin[1] += pitch; this.touch() }
 
-  /** Runs time to another moment, fast enough to watch the planets whirl. */
-  goTo(time: number, then?: () => void) {
+  /** Lets a film take over: names go, and orbits show only when it wants them. Null gives everything back. */
+  setFilm(film: { orbits: boolean } | null) { this.film = film; if (!film) this.setDrift([0, 0, 0]); this.touch() }
+  /** Keeps the camera moving slowly instead of standing still. */
+  setDrift(drift: Drift) { this.driftGoal = reducedMotion() ? [0, 0, 0] : drift; this.touch() }
+  /** Stops the clock behind flights and time, and starts it again. You can still look around. */
+  hold(on: boolean) { this.held = on; this.touch() }
+  get flying() { return this.flight !== null }
+  /** Fetches what a coming flight will need, so it doesn't stutter on arrival. */
+  ready(id: string) {
+    if (!(this.nodes.get(id) ?? this.star(id))) return
+    const globe = this.globeOf(id)
+    if (globe.load) globe.load()
+    else void this.renderer.compileAsync(globe.root, this.camera, this.scene)
+  }
+  /** Makes the shaders for a flight through the solar system while little else is going on. Its first seconds would stutter otherwise. */
+  warm() {
+    for (const id of ['sun', 'moon', 'mars', 'saturn']) this.globeOf(id)
+    void this.renderer.compileAsync(this.scene, this.camera)
+  }
+  /** The side something is best seen from, as a direction out of it. */
+  viewOf(id: string): Vec { const node = this.nodes.get(id) ?? this.star(id); return node ? this.bestView(node, {}) : this.direction() }
+  get galaxyCount() { return this.galaxies?.geometry.getAttribute('position').count ?? 0 }
+  /** How many stars of this map lie within so many light-years of home. */
+  starsWithin(ly: number) { const c = this.catalogue; let n = 0; if (c) for (let i = 0; i < c.count; i++) if (Math.hypot(c.at[i * 3], c.at[i * 3 + 1], c.at[i * 3 + 2]) <= ly) n++; return n }
+
+  /** Runs time to another moment, fast enough to watch the planets whirl. A given duration, in ms, makes a show of it. */
+  goTo(time: number, then?: () => void, duration?: number) {
     const to = clamp(time, FIRST_TIME, LAST_TIME)
     this.touch()
     const days = Math.abs(to - this.time) / DAY_MS
     if (reducedMotion() || days < 0.5) { this.time = to; this.warp = null; this.place(); then?.(); return }
-    this.warp = { from: this.time, to, start: performance.now(), duration: clamp(500 + Math.log10(days + 1) * 330, 600, 1900), then }
+    this.warp = { from: this.time, to, start: this.clock, duration: duration ?? clamp(500 + Math.log10(days + 1) * 330, 600, 1900), then, ease: duration ? settleLate : ease }
   }
   /** Jumps without the ride, for dragging along the timeline. */
   scrub(time: number) { this.time = clamp(time, FIRST_TIME, LAST_TIME); this.warp = null; this.touch() }
   get warping() { return this.warp !== null }
+  /** Ends a ride through time at once, where it was going. */
+  arrive() { const w = this.warp; if (!w) return; this.warp = null; this.time = w.to; this.place(); w.then?.() }
 
   snapshot(): HTMLCanvasElement { this.dirty = true; this.render(performance.now()); return this.canvas }
 
@@ -753,14 +881,16 @@ export class Space {
     if (this.stopped) return
     this.frame = requestAnimationFrame(this.loop)
     const { playing, rate } = getState()
-    const lively = this.flight || this.warp || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1)
+    const lively = this.flight || this.warp || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1) || this.drift.some((d) => Math.abs(d) > 1e-5) || this.driftGoal.some((d) => d !== 0)
     // At rest nothing moves faster than the hands of a clock, so half the frames are enough.
     if (!lively && !this.dirty && now - this.last < (playing ? 32 : 250)) return
     this.render(now, lively ? 1 : 0)
   }
 
   private render(now: number, lively = 0) {
-    const dt = Math.min(100, now - this.last)
+    const passed = Math.min(100, now - this.last), dt = this.held ? 0 : passed
+    this.clock += dt
+    this.paced = dt
     if (lively && now - this.last < 200) {
       this.slow = now - this.last > 25 ? this.slow + 1 : Math.max(0, this.slow - 0.5)
       if (this.slow > 45 && this.dpr > 0.9) { this.dpr = Math.max(0.85, this.dpr - 0.25); this.slow = 0; this.resize() }
@@ -770,8 +900,8 @@ export class Space {
     const before = this.time
     const { playing, rate } = getState()
     if (this.warp) {
-      const w = this.warp, f = clamp((now - w.start) / w.duration, 0, 1)
-      this.time = w.from + (w.to - w.from) * ease(f)
+      const w = this.warp, f = clamp((this.clock - w.start) / w.duration, 0, 1)
+      this.time = w.from + (w.to - w.from) * w.ease(f)
       if (f === 1) { this.warp = null; this.time = w.to; this.place(); w.then?.() }
     } else if (playing) {
       this.time = clamp(this.time + dt * rate, FIRST_TIME, LAST_TIME)
@@ -780,23 +910,40 @@ export class Space {
     if (this.time !== before || !this.tick) this.place()
     this.speed += ((dt ? Math.abs(this.time - before) / dt : 0) - this.speed) * 0.25
 
-    this.steer(now, dt)
+    const was = this.anchor, back = this.distance
+    this.steer(now, dt, passed)
+    this.feel(dt, was, back)
     const dir = this.direction()
     const eye: Vec = [this.anchor[0] + dir[0] * this.distance, this.anchor[1] + dir[1] * this.distance, this.anchor[2] + dir[2] * this.distance]
-    this.insets.x += (this.insets.right - this.insets.x) * Math.min(1, dt * 0.008)
-    this.insets.y += (this.insets.bottom - this.insets.y) * Math.min(1, dt * 0.008)
+    const slide = Math.min(1, passed * (this.film ? 0.0022 : 0.008))
+    this.insets.x += (this.insets.right - this.insets.x) * slide
+    this.insets.y += (this.insets.bottom - this.insets.y) * slide
     if (Math.abs(this.insets.right - this.insets.x) + Math.abs(this.insets.bottom - this.insets.y) > 0.5) this.dirty = true
     const [w, h] = this.size
     this.camera.far = Math.max(1e12, this.distance * 60)
+    this.camera.fov = (Math.atan(this.lens) * 360) / Math.PI
     this.camera.setViewOffset(w, h, this.insets.x / 2, this.insets.y / 2, w, h)
     this.camera.lookAt(-dir[0], -dir[1], -dir[2])
     this.camera.updateMatrixWorld()
 
     this.draw(eye, now / 1000)
     this.renderer.render(this.scene, this.camera)
-    this.onFrame?.(this.time, this.speed)
+    for (const f of this.frames) f(this.time, this.speed)
     if (this.tick % 8 === 0) this.pickStars()
     if (this.tick++ % 12 === 0) { this.report(); this.lookCloser(now) }
+  }
+
+  /** Works out how fast the view rushes by. On a long flight the lens opens up, the way speed feels. */
+  private feel(dt: number, was: Vec, back: number) {
+    if (dt <= 0) return
+    const s = dt / 1000
+    this.flow = this.flight ? (Math.abs(Math.log(this.distance / back)) + length(sub(this.anchor, was)) / Math.max(this.distance, back)) / s : 0
+    const goal = smooth(1.2, 8, this.flow)
+    this.rush += (goal - this.rush) * Math.min(1, dt * (goal > this.rush ? 0.004 : 0.0022))
+    if (this.rush < 1e-3) this.rush = 0
+    this.lens = HALF_TAN * (1 + (reducedMotion() ? 0 : 0.42 * this.rush))
+    for (const i of [0, 1, 2] as const) this.drift[i] += (this.driftGoal[i] - this.drift[i]) * Math.min(1, dt * 0.0011)
+    if (this.driftGoal.every((d) => d === 0) && this.drift.every((d) => Math.abs(d) < 1e-5)) this.drift = [0, 0, 0]
   }
 
   private close: { id: string; lat: number; lon: number; span: number; source: string } | null = null
@@ -837,11 +984,12 @@ export class Space {
 
   private direction(): Vec { const c = Math.cos(this.pitch); return [Math.sin(this.yaw) * c, Math.sin(this.pitch), Math.cos(this.yaw) * c] }
 
-  private steer(now: number, dt: number) {
+  private steer(now: number, dt: number, passed = dt) {
     const target = this.nodes.get(getState().focus)
-    const f = this.flight
+    const f = this.flight, turn = this.pointers.size ? 0 : (this.drift[0] * dt) / 1000, lift = this.pointers.size ? 0 : (this.drift[1] * dt) / 1000
     if (f && target) {
-      const e = clamp((now - f.start) / f.duration, 0, 1), s = ease(e) * f.length
+      const ease = f.ease, e = clamp((this.clock - f.start) / f.duration, 0, 1), s = ease(e) * f.length
+      f.yaw0 += turn; f.yaw1 += turn; f.pitch0 = clamp(f.pitch0 + lift, -1.5, 1.5); f.pitch1 = clamp(f.pitch1 + lift, -1.5, 1.5)
       // What is left to go, not what is done: from a galaxy away the last kilometres would drown in rounding.
       let left: number
       if (Number.isNaN(f.r0)) { left = 1 - ease(e); this.distance = f.w0 * (f.w1 / f.w0) ** ease(e) } else {
@@ -860,15 +1008,16 @@ export class Space {
     }
     if (!target?.here) {
       // It landed, burned up or was not launched yet: stay put and hand over to the nearest big thing.
-      if (target && !this.warp) this.onSelect?.(target.body.parent ?? 'earth')
+      if (target && !this.warp) this.moveOn(target.body.parent ?? 'earth')
       return
     }
     this.anchor = add(target.at, this.pivot)
-    this.distance *= (this.goal / this.distance) ** Math.min(1, dt * 0.011)
+    this.distance *= (this.goal / this.distance) ** Math.min(1, passed * 0.011)
     if (Math.abs(this.goal / this.distance - 1) > 1e-3) this.touched = now
-    this.yaw += this.spin[0]
-    this.pitch = clamp(this.pitch + this.spin[1], -1.5, 1.5)
-    const keep = this.pointers.size ? 0 : 0.93 ** (dt / 16)
+    if (this.drift[2] && !this.pointers.size) { const k = Math.exp((this.drift[2] * dt) / 1000); this.goal = clamp(this.goal * k, this.smallest(target.body), FARTHEST); this.distance = clamp(this.distance * k, this.smallest(target.body), FARTHEST) }
+    this.yaw += this.spin[0] + turn
+    this.pitch = clamp(this.pitch + this.spin[1] + lift, -1.5, 1.5)
+    const keep = this.pointers.size ? 0 : 0.93 ** (passed / 16)
     this.spin = Math.abs(this.spin[0]) + Math.abs(this.spin[1]) < 1e-5 ? [0, 0] : [this.spin[0] * keep, this.spin[1] * keep]
   }
 
@@ -881,14 +1030,14 @@ export class Space {
   }
 
   private draw(eye: Vec, seconds: number) {
-    const { focus, orbits } = getState()
+    const { focus } = getState(), orbits = this.film ? this.film.orbits : getState().orbits
     const earth = this.nodes.get('earth')!.at
     const sunAt = sub([0, 0, 0], eye)
     this.light.position.set(...unit(sub([0, 0, 0], this.anchor)))
     // Turn the reflections so their Sun is where the real one is.
     const l = this.light.position
     this.scene.environmentRotation.set(-Math.asin(clamp(l.y, -1, 1)), Math.atan2(l.x, l.z), 0, 'YXZ')
-    const scale = this.size[1] / 2 / HALF_TAN
+    const scale = this.size[1] / 2 / this.lens
     const position = this.dots.geometry.getAttribute('position') as BufferAttribute, color = this.dots.geometry.getAttribute('aColor') as BufferAttribute, size = this.dots.geometry.getAttribute('aSize') as BufferAttribute
     let count = 0
     const home = length(eye), planets = home < STAR_SCALE * LY
@@ -936,12 +1085,14 @@ export class Space {
         size.setX(count++, big ? 5.5 : body.kind === 'satellite' ? 3.4 : 4)
       }
       if (node.orbit) {
+        const film = this.film ? 1.8 * smooth(1e6, 4e7, this.distance) : 1
         const lap = parent ? length(sub(node.at, parent.at)) : length(node.at)
         const near = smooth(body.radiusKm * 8, body.radiusKm * 60, far)
         const outer = parent ? 1 - smooth(lap * 40, lap * 130, length(parent.rel)) : 1
-        node.orbit.update(this.time, parent ? parent.rel : sunAt, orbits ? near * outer * (body.kind === 'exoplanet' ? 1 : 1 - smooth(4e10, 2.2e11, home)) * (parent ? 0.75 : 1) : 0)
+        // A film has room for the planets' own paths only, but those may shine.
+        node.orbit.update(this.time, parent ? parent.rel : sunAt, orbits && (!this.film || !parent || body.kind === 'exoplanet') ? film * near * outer * (body.kind === 'exoplanet' ? 1 : 1 - smooth(4e10, 2.2e11, home)) * (parent ? 0.75 : 1) : 0)
       }
-      if (node.path && parent) node.path.update(this.time, parent.rel, orbits || focus === body.id ? smooth(0.05, 3, far) * (focus === body.id ? 1 : 0.55) * (1 - smooth(3e7, 9e7, length(parent.rel))) : 0)
+      if (node.path && parent) node.path.update(this.time, parent.rel, !this.film && (orbits || focus === body.id) ? smooth(0.05, 3, far) * (focus === body.id ? 1 : 0.55) * (1 - smooth(3e7, 9e7, length(parent.rel))) : 0)
     }
     this.dots.geometry.setDrawRange(0, count)
     const host = this.system && this.nodes.get(this.system)
@@ -1003,7 +1154,7 @@ export class Space {
 
   private taken: number[][] = []
   private placeLabels(focus: string) {
-    const on = getState().labels
+    const on = getState().labels && !this.film
     const [w, h] = this.size
     this.taken = []
     const order = [...this.nodes.values()].filter((n) => n.here && n.front && (n.body.kind === 'distant' || n.body.kind === 'deep' ? this.chosen.has(n.body.id) || n.body.id === focus : n.body.id === 'sun' || n.body.id === focus || length(n.rel) < STAR_SCALE * LY)).sort((a, b) =>
@@ -1099,7 +1250,8 @@ export class Space {
     setState({
       distance: this.distance, ...(same ? {} : { nearby }),
       // Loading a day's data only makes sense once time slows down enough to look at it.
-      ...(this.warp || (playing && Math.abs(rate) > 90_000) ? {} : { day: day > '2034-12-31' ? '2034-12-31' : day }),
+      // A film stays with its own day, even when its clock runs past midnight.
+      ...(this.film || this.warp || (playing && Math.abs(rate) > 90_000) ? {} : { day: day > '2034-12-31' ? '2034-12-31' : day }),
     })
   }
 
@@ -1134,6 +1286,7 @@ export class Space {
   }
 
   private click(x: number, y: number) {
+    if (this.film) return this.onTap?.()
     const node = this.pick(x, y)
     if (!node) return
     if (node.body.id !== getState().focus) return this.onSelect?.(node.body.id)
@@ -1172,7 +1325,8 @@ export class Space {
       // From here on it is a drag, and no longer a click on a name.
       if (this.moved > 6 && !canvas.hasPointerCapture(e.pointerId)) canvas.setPointerCapture(e.pointerId)
       this.touch()
-      if (this.flight && this.moved > 6) { this.goal = this.distance; this.finishFlight() }
+      // In a film you can look around, and the flight carries on.
+      if (this.flight && this.moved > 6 && !this.film) { this.goal = this.distance; this.finishFlight() }
       if (this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()], gap = Math.hypot(a[0] - b[0], a[1] - b[1])
         if (this.pinch) this.zoom(this.pinch / gap)
@@ -1185,7 +1339,7 @@ export class Space {
       const dx = -(now[0] - old[0]) * pace, dy = (now[1] - old[1]) * pace
       this.yaw += dx
       this.pitch = clamp(this.pitch + dy, -1.5, 1.5)
-      this.spin = [dx * 0.6, dy * 0.6]
+      if (this.flight) { const f = this.flight; f.yaw0 += dx; f.yaw1 += dx; f.pitch0 = clamp(f.pitch0 + dy, -1.5, 1.5); f.pitch1 = clamp(f.pitch1 + dy, -1.5, 1.5) } else this.spin = [dx * 0.6, dy * 0.6]
     })
     const up = (e: PointerEvent) => {
       if (!this.pointers.delete(e.pointerId)) return

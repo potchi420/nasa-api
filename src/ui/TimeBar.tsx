@@ -23,7 +23,7 @@ export default function TimeBar({ space, hidden, onDay }: { space: Space | null;
   useEffect(() => {
     if (!space) return
     let shown = '', minute = -1, width = 0
-    space.onFrame = (time, speed) => {
+    const show = (time: number, speed: number) => {
       // Speed is in ms of space time per ms here. The faster it runs, the wider the date is stretched.
       const stretch = Math.round(100 + 50 * Math.min(1, Math.max(0, (Math.log10(speed + 1) - 4.6) / 5)))
       if (stretch !== width && date.current) date.current.style.fontStretch = `${(width = stretch)}%`
@@ -36,7 +36,8 @@ export default function TimeBar({ space, hidden, onDay }: { space: Space | null;
       if (clock.current) clock.current.textContent = speed > 40_000 ? '' : `${iso.slice(11, 16)} UTC`
       if (slider.current && document.activeElement !== slider.current) slider.current.value = String(Math.floor((time - FIRST_TIME) / DAY_MS))
     }
-    return () => { space.onFrame = null }
+    space.frames.add(show)
+    return () => void space.frames.delete(show)
   }, [space])
 
   useEffect(() => {

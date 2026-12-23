@@ -3,7 +3,7 @@ import type { Moment } from '../day/moments'
 import { isPast } from '../space/store'
 import Photo from './Photo'
 
-export default function DayPanel({ day, moments, data, onShow, onSelect, onTour }: { day: string; moments: Moment[]; data: DayData; onShow: (m: Moment) => void; onSelect: (id: string) => void; onTour: () => void }) {
+export default function DayPanel({ day, moments, data, onShow, onSelect, onTour, onFilm }: { day: string; moments: Moment[]; data: DayData; onShow: (m: Moment) => void; onSelect: (id: string) => void; onTour: () => void; onFilm: () => void }) {
   const waiting = Object.values(data).filter((s) => s.status === 'loading').length
   const failed = Object.values(data).filter((s) => s.status === 'failed').length
   const [lead, ...rest] = moments
@@ -17,7 +17,12 @@ export default function DayPanel({ day, moments, data, onShow, onSelect, onTour 
             <span className="mt-2 block">{lead.text}</span>
           </button>
           {lead.image && <Photo {...lead.image} />}
-          {moments.length > 1 && <button type="button" className="go mt-5" onClick={onTour}>Fly me through this day</button>}
+          {moments.length > 1 && (
+            <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-3">
+              <button type="button" className="go" onClick={onTour}>Fly me through this day</button>
+              {isPast(day) && <button type="button" className="quiet" onClick={onFilm}>Watch it as a film</button>}
+            </div>
+          )}
         </div>
       )}
       {!lead && waiting === 0 && <p className="text-dust">Nothing is on record for this day, but you can still look around.</p>}

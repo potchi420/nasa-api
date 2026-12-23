@@ -8,8 +8,8 @@ export type Light = 'photo' | 'visible' | 'infrared' | 'ultraviolet'
 /** What a spot looks like up close. */
 export type SpotLook = 'hole' | 'nova' | 'stars' | 'pulsar' | 'star' | 'pulse' | 'planet'
 export type Spot = [name: string, west: number, north: number, about: string, look?: SpotLook, day?: string | null]
-/** band: tilt, long axis and radius of a disc of dust across a round galaxy. */
-export interface Shape { mode: Mode; tilt: number; turn: number; views: View[]; spots: Spot[]; band?: [number, number, number] }
+/** band: tilt, long axis and radius of a disc of dust across a round galaxy. If it is a ring, also how much of that is its hole. */
+export interface Shape { mode: Mode; tilt: number; turn: number; views: View[]; spots: Spot[]; band?: [number, number, number, number?] }
 
 const RAD = Math.PI / 180
 const clamp = (v: number, low = 0, high = 1) => Math.min(high, Math.max(low, v))
@@ -43,6 +43,8 @@ export function frameOf({ mode, tilt, turn }: Shape): [Vec, Vec, Vec] {
 }
 /** The best side to arrive from: far enough round from Earth to show the depth, and above a disc. */
 export function asideOf(shape: Shape): Vec {
+  // A ring of dust looks best from just above it.
+  if (shape.band?.[3]) return [0.419, 0.13, 0.899]
   if (shape.mode !== 'disc') return [0.512, 0.256, 0.82]
   const [a, b, n] = frameOf(shape)
   return [0, 1, 2].map((i) => (n[i] * 0.72 + a[i] * 0.52 - b[i] * 0.3) / 0.9376) as Vec

@@ -51,6 +51,7 @@ export const lastedText = (s: number) => (s < 1.95 ? `${Number(s.toPrecision(2))
 
 /** What is real about the way it looks, and what is not. */
 function noteFor({ kind, picture, shape }: Deep): string {
+  if (kind === 'home') return "Nobody has ever seen it from out here. This is NASA's map of it, painted from what telescopes measured from inside, and raised into 3D. Up close, the single stars and the finest clouds are made up."
   if (shape) {
     const depth = shape.mode === 'disc' ? `The depth is worked out from how tilted it looks, about ${shape.tilt} degrees, and which edge is nearer is partly a guess.`
       : shape.mode === 'edge' ? 'We only see this one from the side, so its arms are made up.'
@@ -58,7 +59,7 @@ function noteFor({ kind, picture, shape }: Deep): string {
     return `Built from real telescope pictures, and from Earth's side it looks like them. ${depth} Up close, the single stars and the finest clouds are made up${shape.spots.length ? ', and the places inside are drawn far bigger than they are' : ''}.`
   }
   if (picture) return "A real NASA photo. It is flat and turns to face you, because nobody has seen the other side. Its colours bring out gases and kinds of light that eyes can't see, and its size is approximate."
-  return kind === 'home' ? 'Its shape, size and our place in it are real. Each dot is a stand-in, not a real star.' : 'Its place and size are real. What you see is a model of its kind, not a photo.'
+  return 'Its place and size are real. What you see is a model of its kind, not a photo.'
 }
 
 export function deepBody(d: Deep): Body {
@@ -66,7 +67,7 @@ export function deepBody(d: Deep): Body {
   return {
     id: d.id, name: d.name, kind: 'deep', radiusKm: (d.across / 2) * LY, color: COLOUR[d.kind], about: d.about, aliases: `${d.alias} ${KIND[d.kind]} deep sky`,
     facts: [
-      ['Kind', KIND[d.kind]], [d.picture && !/spiral|galaxy/.test(d.kind) ? 'In the picture' : 'Across', `About ${vast(d.across)} light-years`],
+      ['Kind', KIND[d.kind]], [d.picture && !/spiral|galaxy|home/.test(d.kind) ? 'In the picture' : 'Across', `About ${vast(d.across)} light-years`],
       ...(d.kind === 'home' ? [['From us to its centre', `About ${vast(d.ly)} light-years`] as [string, string]] : [
         ['Distance', `About ${vast(d.ly)} light-years`],
         ['Its light', ago > -3000 ? `Set out around ${ago > 0 ? `the year ${Math.round(ago / 50) * 50}` : `${Math.round(-ago / 100) * 100 || 100} BC`}` : `Set out about ${vast(d.ly)} years ago`],

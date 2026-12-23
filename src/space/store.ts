@@ -9,7 +9,7 @@ export interface Pin {
   lat: number
   lon: number
   label: string
-  kind: 'event' | 'fireball' | 'site' | 'place' | 'spot'
+  kind: 'event' | 'fireball' | 'site' | 'place' | 'spot' | 'here'
   title: string
   text: string
   link?: string

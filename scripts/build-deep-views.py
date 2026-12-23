@@ -37,9 +37,9 @@ GAS = ('nebula', 'planetary', 'remnant')
 # Degrees from face-on and the direction of the long axis, where measuring its outline would mislead. The side 90 degrees clockwise
 # from that direction is the far one, so adding 180 swaps near and far: Andromeda's north-west side is known to be nearer.
 KNOWN = {'m31': (77, 218), 'm33': (54, 23), 'm51': (22, 170), 'm81': (59, 157), 'm101': (18, 39), 'm104': (84, 90), 'm82': (80, 65), 'cartwheel': (41, 120), 'm74': (9, 25), 'm64': (60, 115), 'm83': (24, 45), 'm63': (57, 105), 'm106': (68, 150), 'm77': (40, 70), 'lmc': (35, 130)}
-MODE = {'m82': 'edge', 'm104': 'edge', 'smc': 'cloud', 'antennae': 'cloud', 'stephans-quintet': 'cloud', 'centaurus-a': 'ball', 'm57': 'shell', 'm27': 'shell', 'm97': 'shell', 'm76': 'shell', 'helix': 'shell', 'southern-ring': 'shell', 'cassiopeia-a': 'shell', 'm1': 'cloud'}
-# A disc of dust across a round galaxy: tilt, long axis and radius.
-BAND = {'centaurus-a': (78, 122, 0.5)}
+MODE = {'m82': 'edge', 'm104': 'ball', 'smc': 'cloud', 'antennae': 'cloud', 'stephans-quintet': 'cloud', 'centaurus-a': 'ball', 'm57': 'shell', 'm27': 'shell', 'm97': 'shell', 'm76': 'shell', 'helix': 'shell', 'southern-ring': 'shell', 'cassiopeia-a': 'shell', 'm1': 'cloud'}
+# A disc of dust across a round galaxy: tilt, long axis and radius. The Sombrero has a ring, so there the hole's share of it comes too.
+BAND = {'centaurus-a': (78, 122, 0.5), 'm104': (84, 90, 0.8, 0.72)}
 # Width of the field for things whose listed size is only part of them, in degrees.
 FIELD = {'m31': 3.6, 'm43': 0.2, 'm78': 0.2, 'm16': 0.55, 'm17': 0.5, 'm20': 0.4, 'lmc': 9, 'm57': 0.045, 'm27': 0.16, 'm76': 0.06, 'm97': 0.07}
 

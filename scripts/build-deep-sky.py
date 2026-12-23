@@ -130,7 +130,8 @@ for r in table:
     name = names.get(n, f'Messier {n}')
     out.append([key, name[0].upper() + name[1:], kind, ra, dec, float(f'{ly:.3g}'), float(f'{across(ly, degrees):.3g}'), pic, nasa, ABOUT.get(key) or GENERIC[kind], f"messier {n} m{n} {r['alt_name'].lower()}".strip()])
 for key, (name, kind, ra, dec, ly, degrees, about, alias) in MORE.items():
-    pic, nasa, seen = picture(key)
+    # The map of our own galaxy is made by build-milky-way.py.
+    pic, nasa, seen = ('milky-way', 'PIA10748', None) if key == 'milky-way' else picture(key)
     out.append([key, name, kind, ra, dec, ly, 105_000 if key == 'milky-way' else float(f'{across(ly, degrees or seen):.3g}'), pic, nasa, about, alias])
 json.dump(out, open('public/data/deep-sky.json', 'w', encoding='utf8', newline='\n'), ensure_ascii=False, separators=(',', ':'))
 print(len(out), 'objects; no distance for', missing)

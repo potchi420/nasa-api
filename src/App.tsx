@@ -2,14 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dayProblem, formatDay, today } from '../shared/dates'
 import { BODY, SITES } from './space/bodies'
 import { DAY_MS } from './space/ephemeris'
-import { loadStars, type Star } from './space/stars'
+import { birthdayStar, loadStars, type Star } from './space/stars'
 import type { Space } from './space/engine'
 import { getState, isPast, momentOf, setState, useSpace, type Pin } from './space/store'
 import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk, loadCosmic, on, type Cosmic } from './day/data'
 import { loadEarthImage, loadOverlay, loadSunPhoto, overlayFor } from './day/images'
 import { buildMoments, daylightAt, eventPins, tourOf, type Moment, spotPins } from './day/moments'
+import { REWIND, type Reel } from './film/script'
 import ArchivePanel from './ui/ArchivePanel'
 import DayPanel from './ui/DayPanel'
+import Film from './ui/Film'
 import Intro from './ui/Intro'
 import ObjectPanel from './ui/ObjectPanel'
 import Panel from './ui/Panel'
@@ -17,20 +19,21 @@ import TimeBar from './ui/TimeBar'
 import TopBar from './ui/TopBar'
 import TourPanel from './ui/TourPanel'
 
-export type Mode = 'intro' | 'object' | 'day' | 'archive' | 'tour' | null
+export type Mode = 'intro' | 'object' | 'day' | 'archive' | 'tour' | 'film' | null
 export type Loaded<T> = { status: 'loading' | 'none' } | { status: 'ready'; data: T }
 
 function readAddress() {
   const wanted = window.location.pathname.match(/^\/day\/([^/]+)\/?$/)?.[1] ?? null
-  const at = new URLSearchParams(window.location.search).get('at')
+  const query = new URLSearchParams(window.location.search), at = query.get('at')
   const problem = wanted && wanted <= today() ? dayProblem(wanted) : wanted && !/^20[23]\d-\d\d-\d\d$/.test(wanted) ? dayProblem(wanted) : null
-  return { day: problem ? null : wanted, at, problem }
+  return { day: problem ? null : wanted, at, problem, film: !problem && !!wanted && isPast(wanted) && query.has('film') }
 }
 
 /** How much of the view is covered on the right and at the bottom, in px. */
 function insetsFor(mode: Mode): [number, number] {
   const wide = window.innerWidth >= 768
   if (mode === 'intro') return wide ? [-window.innerWidth * 0.42, 0] : [0, window.innerHeight * 0.42]
+  if (mode === 'film') return wide ? [-window.innerWidth * 0.37, window.innerHeight * 0.04] : [0, window.innerHeight * 0.34]
   return [mode && wide ? 400 : 0, wide ? 60 : mode ? window.innerHeight * 0.52 : 90]
 }
 
@@ -40,7 +43,9 @@ export default function App() {
   const engine = useRef<Space | null>(null)
   const [space, setSpace] = useState<Space | null>(null)
   const [address] = useState(readAddress)
-  const [mode, setMode] = useState<Mode>(address.day ? 'day' : address.at ? 'object' : 'intro')
+  const [mode, setMode] = useState<Mode>(address.film ? 'film' : address.day ? 'day' : address.at ? 'object' : 'intro')
+  /** A film opened from a link waits to be started. */
+  const [waiting, setWaiting] = useState(address.film)
   const [stop, setStop] = useState(0)
   const day = useSpace((s) => s.day)
   const focus = useSpace((s) => s.focus)
@@ -92,11 +97,13 @@ export default function App() {
         setMode('object')
       }
       if (address.day && address.day !== today()) setState({ rate: 60 })
-      made.setInsets(...insetsFor(address.day ? 'day' : address.at ? 'object' : 'intro'), true)
+      made.setInsets(...insetsFor(address.film ? 'film' : address.day ? 'day' : address.at ? 'object' : 'intro'), true)
       await made.start(address.day ?? today(), address.at ?? 'earth')
       if (gone) return
       if (address.at && !made.exists(address.at)) select(address.at)
       setSpace(made)
+      // To poke at from the console while developing.
+      if (import.meta.env.DEV) Object.assign(window, { space: made })
     }).catch((error) => { console.error(error); if (!gone) setState({ failed: true, day: address.day ?? today() }) })
     return () => { gone = true; made?.dispose(); engine.current = null; setSpace(null) }
   }, [address, select])
@@ -120,7 +127,7 @@ export default function App() {
     return all
   }, [day, data.events, data.fireball, space, focus])
   const pin = useSpace((s) => s.pin)
-  useEffect(() => { space?.setPins(pin?.kind === 'place' ? [...pins, pin] : pins) }, [space, pins, pin])
+  useEffect(() => { if (mode !== 'film') space?.setPins(pin?.kind === 'place' ? [...pins, pin] : pins) }, [space, pins, pin, mode])
 
   useEffect(() => {
     if (!space) return
@@ -178,7 +185,7 @@ export default function App() {
 
   useEffect(() => {
     if (mode === 'intro') return
-    const path = `${day === today() ? '/' : `/day/${day}`}${focus.includes(':') || focus === 'earth' ? '' : `?at=${focus}`}`
+    const path = mode === 'film' ? `/day/${day}?film` : `${day === today() ? '/' : `/day/${day}`}${focus.includes(':') || focus === 'earth' ? '' : `?at=${focus}`}`
     window.history.replaceState(null, '', path)
     document.title = day === today() ? 'The Sky on Your Day' : `Space on ${formatDay(day)}`
   }, [day, focus, mode])
@@ -192,13 +199,36 @@ export default function App() {
     else setState({ day: next })
   }, [])
 
+  const startFilm = useCallback((next: string) => {
+    const e = engine.current
+    if (!e || !isPast(next)) return pickDay(next)
+    setState({ pin: null, playing: true, rate: 60 })
+    // The clock sets off at once, so that day's pictures load while the years go by.
+    e.goTo(momentOf(next), undefined, REWIND)
+    setState({ day: next })
+    setWaiting(false)
+    setMode('film')
+  }, [pickDay])
+  const before = mode === 'intro' || (mode === 'film' && waiting)
+  useEffect(() => { if (space && before) { const timer = setTimeout(() => space.warm(), 500); return () => clearTimeout(timer) } }, [space, before])
+
+  const endFilm = useCallback(() => {
+    const e = engine.current
+    setMode('day')
+    e?.goTo(momentOf(getState().day), () => e.flyTo('earth'))
+  }, [])
+  const reel: Reel = {
+    day, now: Date.now(), moments: () => moments, settled: () => Object.values(data).every((s) => s.status !== 'loading'),
+    photo: () => earthPhoto.status === 'ready' && earthPhoto.data.day === day, birthday: () => birthdayStar(day, Date.now(), extra.stars),
+  }
+
   const show = useCallback((m: Moment) => {
     const e = engine.current
     if (!e) return
     setState({ pin: null })
     const go = () => {
       const target = e.exists(m.focus) ? m.focus : 'earth'
-      e.flyTo(target, { lat: m.lat, lon: m.lon, distance: m.distance, radius: m.radius })
+      e.flyTo(target, { lat: m.lat, lon: m.lon, distance: m.distance, radius: m.radius, sunlit: true })
     }
     const at = m.at ?? (m.lon === undefined ? undefined : daylightAt(getState().day, m.lon))
     if (at !== undefined && Math.abs(at - e.time) > 60_000) e.goTo(at, go)
@@ -217,6 +247,7 @@ export default function App() {
   const step = (to: number) => { setStop(to); show(tour[to]) }
 
   useEffect(() => {
+    if (mode === 'film') return
     const onKey = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement).closest('input, select, textarea, button, a')
       if (e.key === ' ' && !typing) { e.preventDefault(); setState({ playing: !getState().playing }) }
@@ -224,7 +255,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [mode])
 
   const close = () => { setMode(null); setState({ pin: null }) }
 
@@ -233,8 +264,9 @@ export default function App() {
       <canvas ref={canvas} tabIndex={0} className="block size-full touch-none" aria-label="The solar system. Drag to turn, scroll to zoom, or use the arrow, plus and minus keys. Use the search box to go to a place by name." role="img" />
       <div ref={labels} aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${mode === 'intro' ? 'opacity-0' : ''}`} />
       {failed && <p role="alert" className="absolute inset-x-4 top-20 mx-auto max-w-md bg-ink p-4">Your browser couldn't start the 3D view. Try another browser, or turn on hardware acceleration in its settings.</p>}
-      <TopBar mode={mode} space={space} onSelect={select} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />
-      {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={(d) => pickDay(d)} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
+      {mode !== 'film' && <TopBar mode={mode} space={space} onSelect={select} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />}
+      {mode === 'film' && <Film space={space} reel={reel} waiting={waiting} onPlay={() => startFilm(day)} onDone={endFilm} />}
+      {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={startFilm} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
       {mode === 'object' && (
         <Panel key="object" title={BODY.get(focus)?.name ?? space?.known(focus)?.name ?? ''} onClose={close}>
           <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onDay={(d) => (/^(star|exo)-/.test(focus) ? pickDay(d, 'day', 'earth') : pickDay(d, 'object'))} />
@@ -242,7 +274,7 @@ export default function App() {
       )}
       {mode === 'day' && (
         <Panel key="day" title={formatDay(day)} onClose={close}>
-          <DayPanel day={day} moments={moments} data={data} onShow={show} onSelect={select} onTour={startTour} />
+          <DayPanel day={day} moments={moments} data={data} onShow={show} onSelect={select} onTour={startTour} onFilm={() => startFilm(day)} />
         </Panel>
       )}
       {mode === 'tour' && tour[stop] && (
@@ -255,9 +287,9 @@ export default function App() {
           <ArchivePanel onDay={(d) => pickDay(d)} onSelect={select} />
         </Panel>
       )}
-      <TimeBar space={space} hidden={mode === 'intro'} onDay={(d) => pickDay(d, mode === 'object' ? 'object' : 'day')} />
+      <TimeBar space={space} hidden={mode === 'intro' || mode === 'film'} onDay={(d) => pickDay(d, mode === 'object' ? 'object' : 'day')} />
       <span className="sr-only" role="status">{space ? '' : 'Loading the solar system'}</span>
-      {!space && !failed && mode !== 'intro' && <p className="absolute inset-x-0 top-1/2 text-center text-dust">Loading the solar system</p>}
+      {!space && !failed && mode !== 'intro' && mode !== 'film' && <p className="absolute inset-x-0 top-1/2 text-center text-dust">Loading the solar system</p>}
     </div>
   )
 }

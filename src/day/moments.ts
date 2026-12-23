@@ -1,7 +1,7 @@
 import type { Asteroid, EarthEvent } from '../../shared/types'
 import { daysBetween, formatDay, today } from '../../shared/dates'
 import { SATELLITES } from '../../shared/satellites'
-import { BODIES, BODY } from '../space/bodies'
+import { BODIES, BODY, SITES } from '../space/bodies'
 import { birthdayStar, LY, type Birthday, type Star } from '../space/stars'
 import { type Pin } from '../space/store'
 import type { Space } from '../space/engine'
@@ -35,6 +35,8 @@ export interface Moment {
 const number = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
 const list = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`)
 const plural = (n: number, one: string, many = `${one}s`) => `${number(n)} ${n === 1 ? one : many}`
+/** For the start of a title: One, Two, up to Nine, and then digits. */
+const counted = (n: number, one: string, many: string) => `${['No', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'][n] ?? number(n)} ${n === 1 ? one : many}`
 
 /** Around midday at that longitude, so the place is in daylight. */
 export const daylightAt = (day: string, lon: number) => Date.parse(`${day}T00:00:00Z`) + ((((12 - lon / 15) % 24) + 24) % 24) * 3_600_000
@@ -124,13 +126,25 @@ export function buildMoments(day: string, data: DayData, { flights, spacewalks, 
     if (f.d === day) out.push({ id: `lift-${f.t}`, title: `${f.t} lifted off`, text: `On its crew list: ${list(f.c)}.`, rank: known ? 60 : 82, focus: 'earth', source: 'Wikidata' })
     else if (f.e === day) out.push({ id: `down-${f.t}`, title: `${f.t} came home`, text: `The flight lasted ${plural(daysBetween(f.d, day), 'day')}. On its crew list: ${list(f.c)}.`, rank: 60, focus: 'earth', source: 'Wikidata' })
   }
-  for (const w of spacewalks) if (w.d === day && !out.some((m) => /spacewalk/i.test(m.title)))
-    out.push({ id: `walk-${w.t}`, title: 'Someone was outside', text: `${w.t} went on a spacewalk${w.h && w.h !== '0:00' ? ` that lasted ${w.h.replace(':', ' h ')} min` : ''} from ${w.v}.`, rank: 66, focus: 'earth', source: 'NASA spacewalk record' })
+  // Moon walkers opened the hatch once more to throw out what they no longer needed. Keep the long one.
+  const walks = new Map<string, Spacewalk>()
+  for (const w of spacewalks) if (w.d === day && !((walks.get(w.t)?.h ?? '') > w.h)) walks.set(w.t, w)
+  if (!out.some((m) => /spacewalk/i.test(m.title))) for (const w of walks.values()) {
+    const people = w.t.split(/,\s*/), site = /transearth/i.test(w.s ?? '') ? undefined : SITES.find((s) => s.name === w.v && s.body === 'moon')
+    const long = w.h && w.h !== '0:00' ? w.h.replace(/^0:0?/, '').replace(':', ' h ') + ' min' : ''
+    out.push({
+      id: `walk-${w.t}`, rank: 66, focus: site ? 'moon' : 'earth', lat: site?.lat, lon: site?.lon, source: 'NASA spacewalk record',
+      title: site ? (people.length > 1 ? 'Two people walked on the Moon' : 'Someone looked out over the Moon') : `${['Someone was', 'Two people were', 'Three people were'][people.length - 1] ?? 'People were'} outside`,
+      text: site ? `${list(people)} of ${w.v} ${people.length > 1 ? 'were' : 'was'} outside${long ? ` for ${long}` : ''}.` : `${list(people)} went on a spacewalk${long ? ` that lasted ${long}` : ''} from ${w.v}.`,
+    })
+  }
 
   const up = flights.filter((f) => f.d < day && f.e && f.e > day)
   if (up.length) {
     const people = [...new Set(up.flatMap((f) => f.c))]
-    out.push({ id: 'crew', title: `${people.length === 1 ? 'One person was' : `At least ${people.length} people were`} in space`, text: `${list(people.slice(0, 12))}${people.length > 12 ? ' and others' : ''}, on ${list(up.map((f) => f.t))}.`, rank: 44, focus: day >= '1998-11-21' ? 'iss' : 'earth', source: 'Wikidata' })
+    // Until the first crew moved into the ISS, a Soyuz went to Mir.
+    const station = SATELLITES.find((s) => s.id === (day >= '2000-11-02' ? 'iss' : up.some((f) => f.t.startsWith('Soyuz')) ? 'mir' : '') && s.from <= day && s.to >= day)?.id
+    out.push({ id: 'crew', title: `${people.length === 1 ? 'One person was' : `At least ${people.length} people were`} in space`, text: `${list(people.slice(0, 12))}${people.length > 12 ? ' and others' : ''}, on ${list(up.map((f) => f.t))}.`, rank: 44, focus: station ?? 'earth', source: 'Wikidata' })
   }
 
   const pioneer = day < '1959' && SATELLITES.find((s) => s.from <= day && s.to >= day)
@@ -152,7 +166,7 @@ export function buildMoments(day: string, data: DayData, { flights, spacewalks, 
       const noun = EVENT_NOUN[kind] ?? ['event was on record', 'events were on record']
       const names = all.slice(0, 4).map((e) => e.title.replace(/,.*$/, ''))
       out.push({
-        id: `event-${kind}`, title: `${plural(all.length, noun[0], noun[1])}`, text: `${list(names)}${all.length > 4 ? ` and ${all.length - 4} more` : ''}.`,
+        id: `event-${kind}`, title: counted(all.length, noun[0], noun[1]), text: `${list(names)}${all.length > 4 ? ` and ${all.length - 4} more` : ''}.`,
         rank: EVENT_RANK[kind] ?? 30, focus: 'earth', lat: all[0].lat, lon: all[0].lon, at: daylightAt(day, all[0].lon), source: 'NASA EONET',
       })
     }
