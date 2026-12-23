@@ -1,15 +1,17 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SourceResult, Weather } from '../../shared/types'
 import { formatDay } from '../../shared/dates'
 import type { Loaded } from '../App'
 import { ready, type DayData } from '../day/data'
 import { libraryPage, overlayFor, overlayNames, OVERLAYS, searchLibrary, SUN_VIEWS, type LibraryItem } from '../day/images'
+import { spotPins } from '../day/moments'
 import { MILESTONES } from '../day/milestones'
 import { BODY } from '../space/bodies'
+import type { Light } from '../space/volume'
 import { LY, type Star } from '../space/stars'
 import { AU } from '../space/ephemeris'
 import type { Space } from '../space/engine'
-import { isPast, setState, useSpace } from '../space/store'
+import { isPast, momentOf, reducedMotion, setState, useSpace } from '../space/store'
 import Photo from './Photo'
 
 const round = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
@@ -163,6 +165,39 @@ function Planets({ space, star, day, onSelect }: { space: Space; star: string; d
   )
 }
 
+const LIGHT: Record<Light, [string, string]> = {
+  photo: ["NASA's photo", ''], visible: ['Visible light', 'Close to what eyes would see, but much brighter.'],
+  infrared: ['Infrared', 'Heat. Old stars look blue-green here, and warm dust glows red.'], ultraviolet: ['Ultraviolet', 'The hottest, youngest stars. Look how far out they reach.'],
+}
+function DeepPart({ space, id, story }: { space: Space; id: string; story: ReactNode }) {
+  const light = useSpace((s) => s.light), chosen = useSpace((s) => s.pin?.id), shape = space.deepInfo(id)?.shape
+  if (!shape) return null
+  return (
+    <>
+      {shape.views.length > 1 && (
+        <>
+          <label className="mt-6 block font-semibold">Look at it in
+            <select className="pick mt-1 block w-full font-normal" value={light} onChange={(e) => space.setLight(id, e.target.value as Light)}>
+              {shape.views.map(([v]) => <option key={v} value={v}>{LIGHT[v][0]}</option>)}
+            </select>
+          </label>
+          {LIGHT[light][1] && <p role="status" className="mt-2 text-sm text-dust">{LIGHT[light][1]}</p>}
+        </>
+      )}
+      <button type="button" className="quiet mt-4" onClick={() => space.fromEarth(id)}>See it the way it looks from Earth</button>
+      {shape.spots.length > 0 && (
+        <>
+          <Heading>Inside it</Heading>
+          <ul className="flex flex-wrap gap-x-5 gap-y-1">
+            {spotPins(space, id).map((p) => <li key={p.id}><button type="button" className={`quiet ${p.id === chosen ? 'text-sun' : ''}`} aria-pressed={p.id === chosen} onClick={() => space.onPin?.(p)}>{p.title}</button></li>)}
+          </ul>
+          {story}
+        </>
+      )}
+    </>
+  )
+}
+
 /** Looking far away is looking back in time. */
 function StarPart({ star, onDay }: { star: Star; onDay: (day: string) => void }) {
   const left = new Date(Date.now() - star.ly * 31_557_600_000), day = left.toISOString().slice(0, 10)
@@ -182,6 +217,9 @@ export default function ObjectPanel(props: Props) {
   const nearby = useSpace((s) => s.nearby)
   const [, tick] = useState(0)
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 700); return () => clearInterval(t) }, [])
+  // Its story stands under the list of places, which can be out of sight on a phone.
+  const card = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (pin?.spot) card.current?.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' }) }, [pin])
   const body = space?.known(id) ?? BODY.get(id)
   if (!body) return null
   const span = space?.span(id)
@@ -191,17 +229,21 @@ export default function ObjectPanel(props: Props) {
   const star = space?.starInfo(id)
   const history = MILESTONES.filter((m) => m.focus === id && m.day !== day)
 
+  const story = pin && pin.body === id && (
+    <div ref={card} className={`${pin.spot ? 'mt-3' : 'mb-6'} scroll-my-4 bg-raised p-4`}>
+      <h3 className="font-semibold">{pin.title}</h3>
+      <p className="mt-1 text-[0.95rem]">{pin.text}</p>
+      {pin.link && <a className="quiet mt-2 inline-block text-sm" href={pin.link} target="_blank" rel="noreferrer">NASA's record of it</a>}
+      {pin.day && pin.day !== day && <button type="button" className="quiet mt-3 block text-sm" onClick={() => { setState({ playing: true, rate: 60 }); space?.goTo(momentOf(pin.day!)) }}>Go to that day, {formatDay(pin.day)}</button>}
+      {pin.day === day && pin.look === 'nova' && <p className="mt-2 text-[0.95rem] text-dust">You are there. Run time faster to watch it fade.</p>}
+      {id === 'earth' && (isPast(day) ? <WeatherHere day={day} lat={pin.lat} lon={pin.lon} /> : <p className="mt-2 text-dust">No weather yet. This day hasn't happened.</p>)}
+      <button type="button" className="quiet mt-3 text-sm" onClick={() => { setState({ pin: null }); if (pin.spot) space?.flyTo(id) }}>{pin.spot ? 'Back to all of it' : 'Clear'}</button>
+    </div>
+  )
+
   return (
     <>
-      {pin && pin.body === id && (
-        <div className="mb-6 bg-raised p-4">
-          <h3 className="font-semibold">{pin.title}</h3>
-          <p className="mt-1 text-[0.95rem]">{pin.text}</p>
-          {pin.link && <a className="quiet mt-2 inline-block text-sm" href={pin.link} target="_blank" rel="noreferrer">NASA's record of it</a>}
-          {id === 'earth' && (isPast(day) ? <WeatherHere day={day} lat={pin.lat} lon={pin.lon} /> : <p className="mt-2 text-dust">No weather yet. This day hasn't happened.</p>)}
-          <button type="button" className="quiet mt-3 text-sm" onClick={() => setState({ pin: null })}>Clear</button>
-        </div>
-      )}
+      {!pin?.spot && story}
       <p>{body.about}</p>
       <dl className="facts mt-5">
         {body.facts?.map(([name, value]) => <div key={name} className="contents"><dt>{name}</dt><dd>{value}</dd></div>)}
@@ -209,6 +251,7 @@ export default function ObjectPanel(props: Props) {
         {here && body.kind !== 'deep' && fromEarth != null && fromEarth > 0 && <><dt>{body.kind === 'satellite' ? 'Above the ground' : 'From Earth'}</dt><dd>{distanceText(body.kind === 'satellite' ? fromEarth - 6371 : fromEarth)}{fromEarth > 1e6 && fromEarth < 1e11 && <span className="block text-sm text-dust">{lightText(fromEarth)} at the speed of light</span>}</dd></>}
         {here && fromSun != null && fromSun > 1e7 && fromSun < 1e11 && <><dt>From the Sun</dt><dd>{fromSun < 1.5 * AU ? distanceText(fromSun) : `${round(fromSun / AU, fromSun > 5 * AU ? 1 : 2)} times Earth's distance`}</dd></>}
       </dl>
+      {body.kind === 'deep' && space && <DeepPart space={space} id={id} story={pin?.spot && story} />}
       {star && <StarPart star={star} onDay={onDay} />}
       {star && space && space.worldsOf(id).length > 0 && <Planets space={space} star={id} day={day} onSelect={onSelect} />}
       {space?.worldInfo(id) && day.slice(0, 7) < space.worldInfo(id)!.found && <p className="mt-5">On {formatDay(day)}, nobody knew it was there.</p>}

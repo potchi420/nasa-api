@@ -3,7 +3,8 @@
   python scripts/build-deep-sky.py <folder>
 
 Needs Pillow. The folder holds messier.xml (HEASARC's messier table as VOTable), wdm.csv (Messier numbers, names and
-distances from Wikidata), galaxies.xml (ra, dec, ks_mag_0 and radial_velocity from HEASARC's twomassrsc table) and img/, photos from images.nasa.gov saved as <NASA id>.png.
+distances from Wikidata), galaxies.xml (ra, dec, ks_mag_0 and radial_velocity from HEASARC's twomassrsc table), rc3.xml (the Third Reference Catalog of
+Bright Galaxies: name, ra, dec, log_d25, log_r25 and position_angle from HEASARC's rc3 table) and img/, photos from images.nasa.gov saved as <NASA id>.png.
 
 public/data/deep-sky.json: id, name, kind, ra, dec, light-years, light-years across, picture, NASA id, about, other names.
 """
@@ -24,6 +25,7 @@ src = sys.argv[1].rstrip('/') + '/'
 
 table = read_votable(src + 'messier.xml')
 UNIT = {'light-year': 1, 'parsec': 3.26156, 'kiloparsec': 3261.56, 'megaparsec': 3261560, 'kilolight-year': 1000, 'million light years': 1e6, 'megalight-year': 1e6}
+bright = read_votable(src + 'rc3.xml')
 far, names = {}, {}
 for r in csv.DictReader(open(src + 'wdm.csv', encoding='utf8')):
     n = int(re.sub(r'\D', '', r['m']) or 0)
@@ -38,7 +40,7 @@ PHOTO = {
     'm51': ('PIA10200', (0, 0, 1, 1), 0.19), 'm104': ('PIA15226', (0, 0, 1, 1), 0.17), 'm101': ('PIA15630', (0, 0, 1, 1), 0.42), 'm82': ('PIA23010', (0, 0, 1, 1), 0.22), 'm81': ('PIA09579', (0, 0, 1, 1), 0.42),
     'm8': ('GSFC_20171208_Archive_e001955', (0, 0, 1, 1), 0.06), 'horsehead': ('PIA16008', (0, 0, 1, 1), 0.11), 'cosmic-cliffs': ('carina_nebula', (0, 0, 1, 1), 0.122), 'helix': ('PIA07902', (0.12, 0, 0.88, 0.8), 0.9),
     'rosette': ('PIA13126', (0, 0, 1, 1), 1.9), 'cassiopeia-a': ('PIA03519', (0, 0, 1, 1), 0.13), 'southern-ring': ('southern_ring_nebula', (0.02, 0.02, 0.485, 0.98), 0.03), 'tarantula': ('GSFC_20171208_Archive_e002020', (0, 0, 1, 1), 0.5),
-    'smc': ('PIA25164', (0, 0, 1, 1), 5.2), 'centaurus-a': ('GSFC_20171208_Archive_e001893', (0, 0, 1, 1), 0.05), 'cartwheel': ('PIA03296', (0.33, 0.1, 0.92, 0.72), 0.024), 'antennae': ('GSFC_20171208_Archive_e001327', (0, 0, 1, 1), 0.055),
+    'smc': ('PIA25164', (0, 0, 1, 1), 5.2), 'cartwheel': ('PIA03296', (0.33, 0.1, 0.92, 0.72), 0.024), 'antennae': ('GSFC_20171208_Archive_e001327', (0, 0, 1, 1), 0.055),
     'stephans-quintet': ('PIA04201', (0.21, 0.03, 0.78, 0.84), 0.045), 'veil': ('GSFC_20171208_Archive_e000607', (0, 0, 1, 1), 0.05),
 }
 ABOUT = {
@@ -62,9 +64,9 @@ MORE = {
     'smc': ('Small Magellanic Cloud', 'galaxy', 13.19, -72.83, 200_000, None, 'A dwarf galaxy near ours. This picture shows its dust.', 'smc'),
     'omega-centauri': ('Omega Centauri', 'globular', 201.697, -47.48, 17_000, 0.6, 'The biggest globular cluster around our galaxy, with about ten million stars.', 'ngc 5139'),
     '47-tucanae': ('47 Tucanae', 'globular', 6.02, -72.08, 14_500, 0.52, 'A tight ball of old stars, visible by eye from the south.', 'ngc 104'),
-    'centaurus-a': ('Centaurus A', 'galaxy', 201.365, -43.02, 12_000_000, None, 'A galaxy crossed by thick dust, left from a collision. The picture shows its middle.', 'ngc 5128'),
-    'cartwheel': ('Cartwheel Galaxy', 'galaxy', 9.42, -33.71, 500_000_000, None, 'A smaller galaxy shot through its centre and sent out a ring of new stars.', 'collision'),
-    'antennae': ('Antennae Galaxies', 'galaxy', 180.47, -18.88, 65_000_000, None, 'Two galaxies in the middle of a collision.', 'ngc 4038 collision'),
+    'centaurus-a': ('Centaurus A', 'galaxy', 201.36506, -43.01911, 12_000_000, 0.29, 'A galaxy crossed by thick dust, left from a collision.', 'ngc 5128'),
+    'cartwheel': ('Cartwheel Galaxy', 'galaxy', 9.4178, -33.7165, 500_000_000, None, 'A smaller galaxy shot through its centre and sent out a ring of new stars.', 'collision'),
+    'antennae': ('Antennae Galaxies', 'galaxy', 180.4717, -18.8772, 65_000_000, None, 'Two galaxies in the middle of a collision.', 'ngc 4038 collision'),
     'stephans-quintet': ("Stephan's Quintet", 'galaxy', 338.99, 33.96, 290_000_000, None, 'A tight group of galaxies. One of them only looks like a member and is much nearer.', 'hickson 92'),
 }
 GENERIC = {
@@ -106,6 +108,8 @@ KINDS = {
 kind_of = lambda n: next((k for k, all in KINDS.items() if n in all), 'spiral')
 
 
+# In minutes of arc, where the list gives the size of the star cluster and not of the cloud around it, or only its bright middle.
+CLOUD_SIZE = {16: 35, 76: 2.7, 97: 3.4}
 across = lambda ly, degrees: ly * degrees * 0.0174533
 out, missing = [], []
 for r in table:
@@ -116,9 +120,15 @@ for r in table:
     ly, key, kind = statistics.median(far[n]), f'm{n}', kind_of(n)
     size = [float(x) for x in re.findall(r'[\d.]+', r['dimension'])]
     pic, nasa, degrees = picture(key)
-    degrees = degrees or (max(size) / 60 if size else 0.1)
+    # A photo often shows only part of a nebula, so its own width counts.
+    degrees = degrees or CLOUD_SIZE.get(n, max(size) if size else 6) / 60
+    ra, dec = float(r['ra']), float(r['dec'])
+    if kind in ('spiral', 'galaxy', 'elliptical'):
+        # Messier's table rounds its places, and a galaxy has to be centred well to be turned into a disc.
+        g = min(bright, key=lambda g: math.hypot((g['ra'] - ra) * math.cos(math.radians(dec)), g['dec'] - dec))
+        ra, dec, degrees = round(g['ra'], 5), round(g['dec'], 5), 10 ** g['log_d25'] / 600
     name = names.get(n, f'Messier {n}')
-    out.append([key, name[0].upper() + name[1:], kind, float(r['ra']), float(r['dec']), float(f'{ly:.3g}'), float(f'{across(ly, degrees):.3g}'), pic, nasa, ABOUT.get(key) or GENERIC[kind], f"messier {n} m{n} {r['alt_name'].lower()}".strip()])
+    out.append([key, name[0].upper() + name[1:], kind, ra, dec, float(f'{ly:.3g}'), float(f'{across(ly, degrees):.3g}'), pic, nasa, ABOUT.get(key) or GENERIC[kind], f"messier {n} m{n} {r['alt_name'].lower()}".strip()])
 for key, (name, kind, ra, dec, ly, degrees, about, alias) in MORE.items():
     pic, nasa, seen = picture(key)
     out.append([key, name, kind, ra, dec, ly, 105_000 if key == 'milky-way' else float(f'{across(ly, degrees or seen):.3g}'), pic, nasa, about, alias])

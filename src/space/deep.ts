@@ -2,10 +2,11 @@ import type { Body } from './bodies'
 import { fromEquator, unit, type Vec } from './ephemeris'
 import type { Burst } from '../day/data'
 import { LY } from './stars'
+import type { Shape } from './volume'
 
 export type DeepKind = 'home' | 'globular' | 'open' | 'nebula' | 'planetary' | 'remnant' | 'spiral' | 'elliptical' | 'galaxy' | 'dwarf' | 'cloud' | 'pair' | 'burst'
 /** A nebula, cluster or galaxy. */
-export interface Deep { id: string; name: string; kind: DeepKind; at: Vec; ly: number; across: number; picture: string | null; nasa: string | null; about: string; alias: string }
+export interface Deep { id: string; name: string; kind: DeepKind; at: Vec; ly: number; across: number; picture: string | null; nasa: string | null; about: string; alias: string; shape?: Shape }
 type Row = [id: string, name: string, kind: DeepKind, ra: number, dec: number, ly: number, across: number, picture: string | null, nasa: string | null, about: string, alias: string]
 
 const RAD = Math.PI / 180
@@ -16,7 +17,7 @@ export function readDeep(rows: Row[]): Deep[] {
   }))
 }
 let asked: Promise<Deep[]> | null = null
-export const loadDeep = () => (asked ??= fetch('/data/deep-sky.json').then((r) => r.json()).then(readDeep).catch(() => { asked = null; return [] }))
+export const loadDeep = () => (asked ??= Promise.all(['sky', 'shapes'].map((f) => fetch(`/data/deep-${f}.json`).then((r) => r.json()))).then(([rows, shapes]) => readDeep(rows).map((d) => ({ ...d, shape: shapes[d.id.slice(5)] as Shape | undefined }))).catch(() => { asked = null; return [] }))
 
 const direction = (ra: number, dec: number): Vec => unit(fromEquator(Math.cos(dec * RAD) * Math.cos(ra * RAD), Math.cos(dec * RAD) * Math.sin(ra * RAD), Math.sin(dec * RAD)))
 /** Straight up out of the Milky Way's disc, and from the Sun towards its centre. */
@@ -53,13 +54,13 @@ export function deepBody(d: Deep): Body {
   return {
     id: d.id, name: d.name, kind: 'deep', radiusKm: (d.across / 2) * LY, color: COLOUR[d.kind], about: d.about, aliases: `${d.alias} ${KIND[d.kind]} deep sky`,
     facts: [
-      ['Kind', KIND[d.kind]], [d.picture ? 'In the picture' : 'Across', `About ${vast(d.across)} light-years`],
+      ['Kind', KIND[d.kind]], [d.picture && !/spiral|galaxy/.test(d.kind) ? 'In the picture' : 'Across', `About ${vast(d.across)} light-years`],
       ...(d.kind === 'home' ? [['From us to its centre', `About ${vast(d.ly)} light-years`] as [string, string]] : [
         ['Distance', `About ${vast(d.ly)} light-years`],
         ['Its light', ago > -3000 ? `Set out around ${ago > 0 ? `the year ${Math.round(ago / 50) * 50}` : `${Math.round(-ago / 100) * 100 || 100} BC`}` : `Set out about ${vast(d.ly)} years ago`],
       ] as [string, string][]),
     ],
-    mapNote: d.picture ? "A real NASA photo. It is flat and turns to face you, because nobody has seen the other side. Its colours bring out gases and kinds of light that eyes can't see, and its size is approximate."
+    mapNote: d.shape ? (/disc|edge/.test(d.shape.mode) ? `Built from real telescope pictures. From Earth's side it looks just like them. The depth is worked out from how tilted it looks from here${d.shape.mode === 'disc' ? `, about ${d.shape.tilt} degrees` : ''}, and which edge is nearer is partly a guess.` : d.shape.mode === 'ball' ? "Built from real telescope pictures. From Earth's side it looks just like them. The depth assumes it is as deep as it is wide." : "Built from a real telescope picture. From Earth's side it looks just like it. Nobody has measured the depth in this detail, so that part is a guess.") : d.picture ? "A real NASA photo. It is flat and turns to face you, because nobody has seen the other side. Its colours bring out gases and kinds of light that eyes can't see, and its size is approximate."
       : d.kind === 'home' ? 'Its shape, size and our place in it are real. Each dot is a stand-in, not a real star.' : 'Its place and size are real. What you see is a model of its kind, not a photo.',
     photos: d.name.replace(/^Messier /, 'M'),
   }

@@ -7,7 +7,7 @@ import type { Space } from './space/engine'
 import { getState, isPast, momentOf, setState, useSpace, type Pin } from './space/store'
 import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk, loadCosmic, on, type Cosmic } from './day/data'
 import { loadEarthImage, loadOverlay, loadSunPhoto, overlayFor } from './day/images'
-import { buildMoments, daylightAt, eventPins, tourOf, type Moment } from './day/moments'
+import { buildMoments, daylightAt, eventPins, tourOf, type Moment, spotPins } from './day/moments'
 import ArchivePanel from './ui/ArchivePanel'
 import DayPanel from './ui/DayPanel'
 import Intro from './ui/Intro'
@@ -84,7 +84,7 @@ export default function App() {
       if (gone) return
       made = engine.current = new Space(canvas.current!, labels.current!)
       made.onSelect = select
-      made.onPin = (pin) => { setState({ pin }); setMode('object') }
+      made.onPin = (pin) => { setState({ pin }); setMode('object'); if (pin.spot) made!.flyToSpot(pin) }
       made.onSurface = (body, lat, lon) => {
         if (body !== 'earth') return
         const where = `${Math.abs(lat).toFixed(1)}° ${lat < 0 ? 'south' : 'north'}, ${Math.abs(lon).toFixed(1)}° ${lon < 0 ? 'west' : 'east'}`
@@ -116,8 +116,9 @@ export default function App() {
       const f = data.fireball.data
       all.push({ id: 'fireball', body: 'earth', lat: f.lat, lon: f.lon, kind: 'fireball', label: 'Fireball', title: 'Fireball', text: `A space rock burned up here at ${f.time.slice(11, 16)} UTC with the energy of ${Math.round(f.energyKt * 1000).toLocaleString('en')} tonnes of TNT.` })
     }
+    if (space) all.push(...spotPins(space, focus))
     return all
-  }, [day, data.events, data.fireball])
+  }, [day, data.events, data.fireball, space, focus])
   const pin = useSpace((s) => s.pin)
   useEffect(() => { space?.setPins(pin?.kind === 'place' ? [...pins, pin] : pins) }, [space, pins, pin])
 

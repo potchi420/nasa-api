@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, AmbientLight, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
+  AdditiveBlending, AmbientLight, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
 } from 'three'
 import type { Asteroid, SatelliteTrack } from '../../shared/types'
 import { SATELLITES } from '../../shared/satellites'
@@ -11,7 +11,9 @@ import {
 } from './ephemeris'
 import type { Burst } from '../day/data'
 import { burstOf, deepBody, GALAXY_CENTRE, GALAXY_NORTH, loadDeep, loadGalaxies, type Deep } from './deep'
-import { deepGlobe, loadMap, makeGlobe, worldGlobe, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
+import { asideOf, type Light, type SpotLook } from './volume'
+import { deepGlobe, skyAxes, SPOT_SIZE } from './clouds'
+import { loadMap, makeGlobe, worldGlobe, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
 import { hasCloseUp, loadPatch } from './closeup'
 import { allLight, glow, loadStars, LY, starAt, starBody, type Catalogue, type Star } from './stars'
 import { loadWorlds, mildZone, planeNorth, readWorlds, worldAt, worldBody, type Systems, type World } from './worlds'
@@ -53,7 +55,7 @@ interface Flight {
   r0: number; r1: number; w0: number; w1: number; span: number; length: number
   yaw0: number; yaw1: number; pitch0: number; pitch1: number
 }
-export interface Aim { distance?: number; radius?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean }
+export interface Aim { distance?: number; radius?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean; /** A point beside it to look at, in km from its centre. */ pivot?: Vec }
 
 const RHO = 1.35
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
@@ -81,6 +83,7 @@ export class Space {
   private pitch = 0.25
   private spin = [0, 0]
   private anchor: Vec = [0, 0, 0]
+  private pivot: Vec = [0, 0, 0]
   private flight: Flight | null = null
   private warp: { from: number; to: number; start: number; duration: number; then?: () => void } | null = null
   private insets = { right: 0, bottom: 0, x: 0, y: 0 }
@@ -102,12 +105,22 @@ export class Space {
   /** Enough screen and memory for the large maps? */
   private sharp = true
 
+  private apart = new WebGLRenderTarget(1, 1)
+
   constructor(private canvas: HTMLCanvasElement, private labels: HTMLElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' })
     this.renderer.setClearColor('#07080f')
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8
     this.sharp = this.renderer.capabilities.maxTextureSize >= 8192 && memory > 4 && Math.min(screen.width, screen.height) >= 700
-    prepare(this.renderer.capabilities.getMaxAnisotropy(), this.sharp, () => { this.dirty = true })
+    prepare(this.renderer.capabilities.getMaxAnisotropy(), this.sharp, () => { this.dirty = true }, (o, aside) => {
+      // Shaders come out differently for the screen and for a picture that is drawn apart.
+      if (aside) this.renderer.setRenderTarget(this.apart)
+      const done = this.renderer.compileAsync(o, this.camera, this.scene)
+      this.renderer.setRenderTarget(null)
+      return done
+    })
+    // Looking for mistakes in shaders makes the page wait for each of them.
+    this.renderer.debug.checkShaderErrors = import.meta.env.DEV
     this.scene.add(this.light, this.light.target, new AmbientLight('#a9b6dc', 0.42))
     this.addReflections()
     this.addSky()
@@ -367,10 +380,29 @@ export class Space {
     // Painted stand-ins stay in the background unless you came for them.
     const alpha = Math.max(general * (d.picture || d.kind === 'home' || focus === d.id || !/nebula|planetary|remnant/.test(d.kind) ? 1 : 0.3), d.kind !== 'home' && focus === d.id ? smooth(2, 30, node.px) : 0)
     if (alpha < 0.01) node.front = false
-    if (alpha < 0.01 || node.px < 0.7) { if (node.globe) node.globe.root.visible = false; return }
+    if (alpha < 0.01 || node.px < 0.7) {
+      if (node.globe) { node.globe.root.visible = false; if (node.globe.dispose && focus !== d.id) { node.globe.dispose(); this.scene.remove(node.globe.root); node.globe = null } }
+      return
+    }
     const globe = this.globeOf(d.id)
     globe.root.visible = true
-    globe.update({ rel, sun: [0, 1, 0], axes: null, px: node.px, seconds, toEarth: rel, sunKm: 0, k: 1000 / Math.max(far, node.body.radiusKm * 0.02), alpha, toCamera: this.camera.quaternion })
+    globe.update({ rel, sun: [0, 1, 0], axes: null, px: node.px, seconds, toEarth: rel, sunKm: 0, k: 1000 / Math.max(far, node.body.radiusKm * 0.02), alpha, toCamera: this.camera.quaternion, time: this.time, close: focus === d.id ? this.distance / node.body.radiusKm : 9 })
+  }
+
+  /** Shows the galaxy in another kind of light. */
+  setLight(id: string, light: Light) { this.nodes.get(id)?.globe?.light?.(light); setState({ light }); this.touch() }
+  /** From where we are, it looks the way it does in photos. */
+  fromEarth(id: string) { const node = this.nodes.get(id); if (node) this.flyTo(id, { direction: scale(node.at, -1) }) }
+  /** From the axes of its picture (west, north, towards Earth) to those of space. */
+  private outOf(node: Node, v: Vec): Vec {
+    const [west, north, home] = skyAxes(node.at)
+    return add(add(scale(west, v[0]), scale(north, v[1])), scale(home, v[2]))
+  }
+  private inside(node: Node, spot: Vec): Vec { return scale(this.outOf(node, spot), node.body.radiusKm) }
+  /** Dives to a place inside a galaxy or nebula, keeping the direction you are looking in. */
+  flyToSpot(pin: Pin) {
+    const node = this.nodes.get(pin.body)
+    if (node && pin.spot) this.flyTo(pin.body, { pivot: this.inside(node, pin.spot), radius: node.body.radiusKm * (pin.look ? SPOT_SIZE[pin.look as SpotLook] * 2.3 : 0.2), direction: this.direction() })
   }
 
   /** Tens of thousands of real galaxies, fetched the first time anyone leaves ours. */
@@ -591,7 +623,7 @@ export class Space {
     this.touch()
   }
 
-  private smallest(body: Body) { return body.kind === 'deep' ? body.radiusKm * 0.25 : body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (hasCloseUp(body.id) ? 1.035 : body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
+  private smallest(body: Body) { return body.kind === 'deep' ? body.radiusKm * (this.deep.get(body.id)?.shape ? 0.045 : 0.25) : body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (hasCloseUp(body.id) ? 1.035 : body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
 
   /** Share of the view's height that no panel covers. */
   private room() {
@@ -607,7 +639,7 @@ export class Space {
       if (long) return (long * 0.75) / HALF_TAN / room
     }
     const radius = body.id === 'saturn' ? 137_000 : body.sizeM ? body.sizeM / 2000 : body.radiusKm
-    return (radius / HALF_TAN / room) * (body.id === 'saturn' ? 1.25 : 1.45)
+    return (radius / HALF_TAN / room) * (body.id === 'saturn' ? 1.25 : this.deep.get(body.id)?.shape ? 1.12 : 1.45)
   }
 
   flyTo(id: string, aim: Aim = {}) {
@@ -617,13 +649,17 @@ export class Space {
     const w1 = clamp(aim.distance ?? (aim.radius ? (aim.radius / HALF_TAN / this.room()) * 1.2 : this.framing(node.body)), this.smallest(node.body), FARTHEST)
     const view = this.bestView(node, aim)
     const yaw1 = Math.atan2(view[0], view[2]), pitch1 = clamp(Math.asin(view[1]), -1.45, 1.45)
-    const settle = () => { this.distance = this.goal = w1; this.yaw = yaw1; this.pitch = pitch1; this.anchor = node.at; this.flight = null }
+    const settle = () => { this.distance = this.goal = w1; this.yaw = yaw1; this.pitch = pitch1; this.anchor = add(node.at, this.pivot); this.flight = null }
+    if (id !== getState().focus) setState({ light: this.deep.get(id)?.shape?.views[0][0] ?? 'photo' })
+    this.pivot = aim.pivot ?? [0, 0, 0]
+    const goal = add(node.at, this.pivot)
     setState({ focus: id })
+    if (this.deep.get(id)?.shape) this.globeOf(id).load?.()
     this.spin = [0, 0]
     this.touch()
     if (aim.instant || reducedMotion()) return settle()
     // Van Wijk's zoom path: pull back, cross, and dive in, at a steady apparent speed whatever the scale.
-    const w0 = this.distance, span = Math.max(length(sub(node.at, this.anchor)), w1 * 1e-6)
+    const w0 = this.distance, span = Math.max(length(sub(goal, this.anchor)), w1 * 1e-6)
     const r = (w: number, sign: 1 | -1) => -Math.asinh((w1 * w1 - w0 * w0 + sign * RHO ** 4 * span * span) / (2 * w * RHO * RHO * span))
     let r0 = r(w0, 1), r1 = r(w1, -1), long = (r1 - r0) / RHO
     if (!Number.isFinite(long) || span < Math.min(w0, w1) * 1e-3) { r0 = NaN; r1 = NaN; long = Math.abs(Math.log(w1 / w0)) / RHO }
@@ -643,7 +679,7 @@ export class Space {
     if (aim.direction) return unit(aim.direction)
     if (aim.lat !== undefined && node.axes) return unit(add(surfacePoint(node.axes, aim.lat, aim.lon!), [0, 0.12, 0]))
     // As seen from Earth, because that is the side in the photo. Our own galaxy is best from above.
-    if (node.body.kind === 'deep') return node.body.id === 'deep-milky-way' ? unit(add(scale(GALAXY_NORTH, 0.75), scale(GALAXY_CENTRE, -0.8))) : unit(scale(node.at, -1))
+    if (node.body.kind === 'deep') return node.body.id === 'deep-milky-way' ? unit(add(scale(GALAXY_NORTH, 0.75), scale(GALAXY_CENTRE, -0.8))) : this.outOf(node, this.deep.get(node.body.id)?.shape ? asideOf(this.deep.get(node.body.id)!.shape!) : [0, 0, 1])
     // From the far side of another star, the Sun is one of the lights behind it.
     if (node.body.kind === 'distant') { const out = unit(node.at), left = unit(cross([0, 1, 0], out)); return unit([out[0] + left[0] * 0.37, out[1] - 0.1, out[2] + left[2] * 0.37]) }
     if (node.body.id === 'sun') return unit(add(unit(sub(this.nodes.get('earth')!.at, node.at)), [0, 0.02, 0]))
@@ -814,7 +850,8 @@ export class Space {
         const end = RHO * f.length + f.r0, now = RHO * s + f.r0
         left = clamp(((f.w0 * c0) / (RHO * RHO) / f.span) * (Math.sinh(end - now) / (Math.cosh(end) * Math.cosh(now))), 0, 1)
       }
-      this.anchor = e === 1 ? target.at : add(target.at, scale(sub(f.from, target.at), left))
+      const end = add(target.at, this.pivot)
+      this.anchor = e === 1 ? end : add(end, scale(sub(f.from, end), left))
       this.yaw = f.yaw0 + (f.yaw1 - f.yaw0) * ease(e)
       this.pitch = f.pitch0 + (f.pitch1 - f.pitch0) * ease(e)
       if (e === 1) { this.distance = f.w1; this.flight = null }
@@ -826,7 +863,7 @@ export class Space {
       if (target && !this.warp) this.onSelect?.(target.body.parent ?? 'earth')
       return
     }
-    this.anchor = target.at
+    this.anchor = add(target.at, this.pivot)
     this.distance *= (this.goal / this.distance) ** Math.min(1, dt * 0.011)
     if (Math.abs(this.goal / this.distance - 1) > 1e-3) this.touched = now
     this.yaw += this.spin[0]
@@ -980,6 +1017,8 @@ export class Space {
         return wall !== node && along > 0 && along < far && dot(wall.rel, wall.rel) - along * along < wall.body.radiusKm ** 2
       })
     }
+    // Star names only get in the way on top of the nebula you came to see.
+    const cloud = this.deep.get(focus)?.shape ? this.nodes.get(focus) : undefined
     for (const node of order) {
       const { body } = node
       const parent = body.parent ? this.nodes.get(body.parent)! : null
@@ -988,6 +1027,7 @@ export class Space {
       if (show && parent && (body.kind === 'satellite' || body.kind === 'flyby')) show = length(parent.rel) < (body.kind === 'satellite' ? 9e5 : 6e7) || body.id === focus
       if (show && covered(node)) show = false
       if (show && node.px > 60) show = false
+      if (show && cloud && body.kind !== 'deep' && Math.hypot(node.x - cloud.x, node.y - cloud.y) < cloud.px) show = false
       const lift = Math.max(7, node.px * 0.75 + 5)
       const x = Math.round(node.x + lift), y = Math.round(node.y - 9)
       if (show) {
@@ -1009,18 +1049,25 @@ export class Space {
     const crowd: number[][] = []
     for (const { pin, el } of this.pins) {
       const node = this.nodes.get(pin.body)
-      let show = false, x = 0, y = 0, quiet = false
-      if (node?.here && node.axes && node.px > 45) {
-        const up = surfacePoint(node.axes, pin.lat, pin.lon)
-        const rel: Vec = [node.rel[0] + up[0] * node.body.radiusKm, node.rel[1] + up[1] * node.body.radiusKm, node.rel[2] + up[2] * node.body.radiusKm]
-        show = dot(up, rel) < -0.03 * length(rel)
+      let show = false, x = 0, y = 0, quiet = false, left = false, rel: Vec | null = null, out = 0
+      if (node?.here && pin.spot) { if (node.px > 110) { rel = add(node.rel, this.inside(node, pin.spot)); out = pin.look ? (SPOT_SIZE[pin.look as SpotLook] * node.px * length(node.rel)) / length(rel) : 0 } }
+      else if (node?.here && node.axes && node.px > 45) {
+        const up = surfacePoint(node.axes, pin.lat, pin.lon), place = add(node.rel, scale(up, node.body.radiusKm))
+        if (dot(up, place) < -0.03 * length(place)) rel = place
+      }
+      if (rel) {
         const p = this.project(rel)
         x = Math.round(p.x); y = Math.round(p.y)
-        show &&= p.front && x > 0 && y > 0 && x < this.size[0] && y < this.size[1]
-        if (show) { quiet = crowd.some((c) => Math.abs(c[1] - y) < 18 && x < c[0] + c[2] && x + pin.label.length * 7 > c[0]); if (!quiet) crowd.push([x, y, pin.label.length * 7 + 18]) }
+        show = p.front && x > 0 && y > (pin.spot ? 50 : 0) && x < this.size[0] && y < this.size[1]
+        if (show) {
+          // Near the right edge the name goes on the other side, or it would be cut off.
+          const wide = pin.label.length * 7 + 18, from = (left = x + wide > this.size[0] && x > wide) ? x - wide : x
+          quiet = crowd.some((c) => Math.abs(c[1] - y) < 18 && from < c[0] + c[2] && from + wide > c[0])
+          if (!quiet) crowd.push([from, y, wide])
+        }
       }
       el.style.visibility = show ? 'visible' : 'hidden'
-      if (show) { el.style.transform = `translate(${x}px, ${y}px)`; el.classList.toggle('quiet-pin', quiet) }
+      if (show) { el.style.transform = `translate(${x}px, ${y}px)`; el.classList.toggle('quiet-pin', quiet); el.classList.toggle('pin-left', left); el.classList.toggle('pin-seen', out > 26); if (pin.spot) el.style.setProperty('--out', `${Math.round(Math.max(10, out > 26 ? out * 0.75 : 0))}px`) }
     }
   }
 
@@ -1103,12 +1150,14 @@ export class Space {
   }
 
   private listen() {
-    const { canvas } = this
-    const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, passive = true) =>
-      canvas.addEventListener(type, fn, { signal: this.abort.signal, passive })
+    const { canvas, labels } = this
+    // Names lie on top of the scene, so dragging or scrolling has to work from those too.
+    const on = <K extends keyof HTMLElementEventMap>(type: K, fn: (e: HTMLElementEventMap[K]) => void, passive = true) => {
+      for (const el of [canvas, labels]) el.addEventListener(type, fn, { signal: this.abort.signal, passive })
+    }
     const at = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
     on('pointerdown', (e) => {
-      canvas.setPointerCapture(e.pointerId)
+      if (e.currentTarget === canvas) canvas.setPointerCapture(e.pointerId)
       this.pointers.set(e.pointerId, at(e))
       if (this.pointers.size === 1) this.moved = 0
       this.pinch = 0
@@ -1117,9 +1166,11 @@ export class Space {
     })
     on('pointermove', (e) => {
       const old = this.pointers.get(e.pointerId), now = at(e)
-      if (!old) { if (e.pointerType === 'mouse') canvas.style.cursor = this.pick(...now) ? 'pointer' : 'grab'; return }
+      if (!old) { if (e.pointerType === 'mouse' && e.currentTarget === canvas) canvas.style.cursor = this.pick(...now) ? 'pointer' : 'grab'; return }
       this.pointers.set(e.pointerId, now)
       this.moved += Math.hypot(now[0] - old[0], now[1] - old[1])
+      // From here on it is a drag, and no longer a click on a name.
+      if (this.moved > 6 && !canvas.hasPointerCapture(e.pointerId)) canvas.setPointerCapture(e.pointerId)
       this.touch()
       if (this.flight && this.moved > 6) { this.goal = this.distance; this.finishFlight() }
       if (this.pointers.size === 2) {
@@ -1130,7 +1181,7 @@ export class Space {
       }
       // Close to the ground a drag should move the surface under the finger, not spin the globe.
       const node = this.nodes.get(getState().focus)
-      const pace = (node && !node.body.sizeM ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.02, 1) : 1) * 0.0052
+      const pace = (node && !node.body.sizeM && node.body.kind !== 'deep' ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.02, 1) : 1) * 0.0052
       const dx = -(now[0] - old[0]) * pace, dy = (now[1] - old[1]) * pace
       this.yaw += dx
       this.pitch = clamp(this.pitch + dy, -1.5, 1.5)
@@ -1139,7 +1190,7 @@ export class Space {
     const up = (e: PointerEvent) => {
       if (!this.pointers.delete(e.pointerId)) return
       this.pinch = 0
-      if (e.type === 'pointerup' && this.moved < 6 && !this.pointers.size) { this.spin = [0, 0]; this.click(...at(e)) }
+      if (e.type === 'pointerup' && this.moved < 6 && !this.pointers.size) { this.spin = [0, 0]; if (e.currentTarget === canvas) this.click(...at(e)) }
       this.touch()
     }
     on('pointerup', up)
@@ -1164,7 +1215,7 @@ export class Space {
   private finishFlight() {
     const f = this.flight!, node = this.nodes.get(f.to)
     this.flight = null
-    if (node?.here) { this.anchor = node.at; this.distance = this.goal = f.w1 }
+    if (node?.here) { this.anchor = add(node.at, this.pivot); this.distance = this.goal = f.w1 }
   }
 
   get isToday() { return new Date(this.time).toISOString().slice(0, 10) === today() }

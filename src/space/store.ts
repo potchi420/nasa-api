@@ -1,4 +1,5 @@
 import type { Source } from './gaps'
+import type { Light } from './volume'
 import { useSyncExternalStore } from 'react'
 import { noon, today } from '../../shared/dates'
 
@@ -8,10 +9,15 @@ export interface Pin {
   lat: number
   lon: number
   label: string
-  kind: 'event' | 'fireball' | 'site' | 'place'
+  kind: 'event' | 'fireball' | 'site' | 'place' | 'spot'
   title: string
   text: string
   link?: string
+  /** For things without a globe: where in the cloud it is, its radius being 1. */
+  spot?: [number, number, number]
+  look?: string
+  /** The day it was seen, to travel to. */
+  day?: string
 }
 
 /** What the interface needs to know about the world. The engine writes it; React reads it. */
@@ -33,6 +39,8 @@ export interface SpaceState {
   /** No satellite photo exists for this day, so the globe wears another day's clouds. */
   borrowClouds: boolean
   /** The satellite picture on the globe: which NASA layer and which day. */
+  /** Kind of light the galaxy in view is shown in. */
+  light: Light
   earthPhoto: { layer: string; day: string; spares: Source[] } | null
 }
 
@@ -45,7 +53,7 @@ export const LAST_TIME = Date.UTC(2034, 11, 31, 12)
 
 let state: SpaceState = {
   day: today(), focus: 'earth', distance: 0, playing: true, rate: 1, ready: false, failed: false, overlay: 'none', sunView: 'gold',
-  labels: true, orbits: true, pin: null, nearby: [], earthPhoto: null, borrowClouds: false,
+  labels: true, orbits: true, light: 'photo', pin: null, nearby: [], earthPhoto: null, borrowClouds: false,
 }
 const listeners = new Set<() => void>()
 

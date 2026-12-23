@@ -4,6 +4,8 @@ import { SATELLITES } from '../../shared/satellites'
 import { BODIES, BODY } from '../space/bodies'
 import { birthdayStar, LY, type Birthday, type Star } from '../space/stars'
 import { type Pin } from '../space/store'
+import type { Space } from '../space/engine'
+import { spotAt } from '../space/volume'
 import { lastedText, vast } from '../space/deep'
 import { on, ready, type Cosmic, type DayData, type Exoplanet, type Flight, type Spacewalk } from './data'
 import { MILESTONES } from './milestones'
@@ -49,6 +51,12 @@ export function eventPins(events: EarthEvent[]): Pin[] {
     id: `event-${i}`, body: 'earth', lat: e.lat, lon: e.lon, kind: 'event', label: e.title.replace(/,.*$/, '').slice(0, 28), title: e.title,
     text: `${e.kind}. Position recorded ${formatDay(e.time.slice(0, 10))}.`, link: e.link,
   }))
+}
+
+/** Places to click inside a galaxy or nebula. */
+export function spotPins(space: Space, id: string): Pin[] {
+  const shape = space.deepInfo(id)?.shape
+  return (shape?.spots ?? []).map((s) => ({ id: `spot-${s[0]}`, body: id, lat: 0, lon: 0, kind: 'spot', label: s[0], title: s[0], text: s[3], spot: spotAt(shape!, s), look: s[4] ?? undefined, day: s[5] ?? undefined }))
 }
 
 function flyby(a: Asteroid): Moment {

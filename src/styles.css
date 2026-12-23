@@ -64,7 +64,7 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 
 /* Names of things in space. They sit on the scene, so they stay small and carry no box. */
 .tag, .pin {
-  position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: auto; cursor: pointer; white-space: nowrap;
+  position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: auto; touch-action: none; cursor: pointer; white-space: nowrap;
   font: 500 0.8125rem/18px var(--font-sans); color: #c9c7cf; text-shadow: 0 0 4px var(--color-ink), 0 0 4px var(--color-ink);
 }
 .tag:hover, .pin:hover { color: #fff; }
@@ -82,9 +82,12 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 .pin-event::before { background: #ff7a4d; }
 .pin-fireball::before { background: var(--color-sun); }
 .pin-place::before { background: #fff; width: 14px; height: 14px; left: -7px; top: -7px; }
+.pin-spot span { left: var(--out, 10px); color: #fff; text-shadow: 0 0 3px var(--color-ink), 0 0 3px var(--color-ink), 0 0 6px var(--color-ink), 0 0 10px var(--color-ink); }
+.pin-left span { left: auto; right: var(--out, 10px); }
+.pin-seen::before { display: none; }
 .quiet-pin span { display: none; }
-.quiet-pin:hover span { display: block; }
-.quiet-pin:hover { z-index: 2; }
+.quiet-pin:hover span, .quiet-pin:focus-visible span { display: block; border-radius: 3px; background: var(--color-ink); box-shadow: 0 0 0 4px var(--color-ink); }
+.quiet-pin:hover, .quiet-pin:focus-visible { z-index: 2; }
 
 .panel {
   position: absolute; z-index: 10; background: var(--color-deep); display: flex; flex-direction: column;

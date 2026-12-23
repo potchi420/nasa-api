@@ -1,6 +1,6 @@
 import {
-  AdditiveBlending, BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry, CanvasTexture, Color, DataTexture, DoubleSide, Group, LinearFilter, Matrix3, Matrix4, Mesh, MeshStandardMaterial, Object3D,
-  PlaneGeometry, Points, Quaternion, RepeatWrapping, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Texture, TextureLoader, Vector3, Vector4,
+  AdditiveBlending, BackSide, Box3, BoxGeometry, BufferGeometry, CylinderGeometry, CanvasTexture, Color, DataTexture, DoubleSide, Group, LinearFilter, Matrix3, Matrix4, Mesh, MeshStandardMaterial, Object3D,
+  PlaneGeometry, Quaternion, RepeatWrapping, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Texture, TextureLoader, Vector3, Vector4,
 } from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -8,10 +8,9 @@ import type { Body } from './bodies'
 import type { Patch } from './closeup'
 import { type Axes, AU, cross, dot, length, unit, type Vec } from './ephemeris'
 import { getState } from './store'
-import { GALAXY_CENTRE, GALAXY_NORTH, scatter, type Deep } from './deep'
-import { LY } from './stars'
+import type { Light } from './volume'
 import { lookOf, lot, PAINT, type Look, type World } from './worlds'
-import { CLOUD_FRAGMENT, CLOUD_VERTEX, FLAT_VERTEX, NEBULA_FRAGMENT, WORLD_FRAGMENT, FAR_SUN_FRAGMENT, AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
+import { WORLD_FRAGMENT, FAR_SUN_FRAGMENT, AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
 
 export interface Moment {
   /** Position relative to the camera, km. */
@@ -27,8 +26,11 @@ export interface Moment {
   k?: number
   alpha?: number
   toCamera?: Quaternion
+  /** How far you are from what you look at, in radii, and the app's own clock. */
+  close?: number
+  time?: number
 }
-export interface Globe { root: Object3D; update(m: Moment): void; closeUp?(patch: Patch | null): void }
+export interface Globe { root: Object3D; update(m: Moment): void; closeUp?(patch: Patch | null): void; light?(to: Light): void; /** Starts fetching, before it is close enough to be seen. */ load?(): void; dispose?(): void }
 
 const BALL = new SphereGeometry(1, 96, 64)
 const FINE_BALL = new SphereGeometry(1, 192, 128)
@@ -38,9 +40,21 @@ let anisotropy = 4
 let wake = () => {}
 /** Phones and computers with little memory keep the smaller maps. */
 let sharp = true
-export const prepare = (max: number, isSharp: boolean, onLoad: () => void) => { anisotropy = Math.min(8, max); sharp = isSharp; wake = onLoad }
+let compile: (o: Object3D, aside: boolean) => Promise<unknown> = () => Promise.resolve()
+export const prepare = (max: number, isSharp: boolean, onLoad: () => void, toCompile: typeof compile) => { anisotropy = Math.min(8, max); sharp = isSharp; wake = onLoad; compile = toCompile }
+/** Compiles shaders in the background the first time it is asked, and says whether they are done. What it makes is kept, and so are they. aside: for pictures that are drawn apart from the screen. */
+export function early(make: () => Object3D[], aside = false): () => boolean {
+  let kept: Object3D | null = null, done = false
+  return () => {
+    if (!kept) { kept = new Group().add(...make()); void compile(kept, aside).then(() => { done = true; wake() }) }
+    return done
+  }
+}
+export const isSharp = () => sharp
+/** Asks for another frame. */
+export const redraw = () => wake()
 
-const blank = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1)
+export const blank = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1)
 blank.needsUpdate = true
 
 function dress(texture: Texture) {
@@ -71,7 +85,7 @@ function loadData(url: string, done: (t: Texture) => void) {
 export const textureOf = (image: HTMLImageElement | HTMLCanvasElement) => dress(new Texture(image))
 
 const basis = new Matrix4()
-const v3 = (v: Vec) => new Vector3(...v)
+export const v3 = (v: Vec) => new Vector3(...v)
 function turn(object: Object3D, axes: Axes) {
   basis.makeBasis(v3(axes.prime), v3(axes.north), v3(axes.east).negate())
   object.quaternion.setFromRotationMatrix(basis)
@@ -483,52 +497,6 @@ function farSun(body: Body): Globe {
       uniforms.uTime.value = seconds % 5000
       shine.scale.setScalar(Math.max(body.radiusKm * 5, length(rel) * 0.07))
       shine.material.opacity = Math.max(0, 1 - px / 90)
-    },
-  }
-}
-
-/** Nebulae, clusters and galaxies. They only glow, so nothing here needs depth. */
-export function deepGlobe(d: Deep): Globe {
-  const root = new Group(), seed = Math.floor(lot(d.id) * 1e9)
-  const glowing = { depthTest: false, depthWrite: false, blending: AdditiveBlending } as const
-  const alpha = { value: 1 }, time = { value: 0 }
-  const gassy = d.kind === 'nebula' || d.kind === 'planetary' || d.kind === 'remnant' || d.kind === 'burst'
-  let facing: Mesh | null = null, points: Points | null = null, asked = false
-  const map = { value: blank as Texture }, px = { value: 1 }, dpr = { value: Math.min(window.devicePixelRatio, 1.75) }
-  if (d.picture || gassy) {
-    facing = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({
-      vertexShader: FLAT_VERTEX, fragmentShader: NEBULA_FRAGMENT, side: DoubleSide, ...glowing,
-      uniforms: { uMap: map, uAlpha: alpha, uPainted: { value: d.picture ? 0 : d.kind === 'burst' ? 3 : d.kind === 'planetary' ? 2 : 1 }, uTime: time, uSeed: { value: lot(d.name) * 50 }, uTint: { value: new Color(d.kind === 'burst' ? '#a877ff' : d.kind === 'planetary' ? '#3fbfae' : '#e0486a') } },
-    }))
-    root.add(facing)
-  } else {
-    const many = d.kind === 'home' ? (sharp ? 52_000 : 20_000) : d.kind === 'open' ? 260 : d.kind === 'pair' ? 2 : sharp ? 7000 : 3500
-    const cloud = scatter(d.kind, many, seed), geometry = new BufferGeometry()
-    geometry.setAttribute('position', new BufferAttribute(cloud.at, 3))
-    geometry.setAttribute('aColor', new BufferAttribute(cloud.colour, 3))
-    geometry.setAttribute('aSize', new BufferAttribute(cloud.size, 1))
-    points = new Points(geometry, new ShaderMaterial({ vertexShader: CLOUD_VERTEX, fragmentShader: CLOUD_FRAGMENT, ...glowing, uniforms: { uDpr: dpr, uPx: px, uAlpha: alpha } }))
-    if (d.kind === 'home') {
-      // x points from the centre to the Sun, so our place among the arms comes out right.
-      const north = GALAXY_NORTH, sunward = unit([-GALAXY_CENTRE[0], -GALAXY_CENTRE[1], -GALAXY_CENTRE[2]]), z = cross(sunward, north)
-      points.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(v3(cross(north, z)), v3(north), v3(z)))
-    } else points.rotation.set(lot(`${d.id}/a`) * 1.4 - 0.7, lot(`${d.id}/b`) * 6.3, lot(`${d.id}/c`) * 1.4 - 0.7)
-    root.add(points)
-  }
-  // Not on the group itself: that would put all of it before the sky.
-  for (const o of root.children) { o.renderOrder = -8; o.frustumCulled = false }
-  return {
-    root,
-    update({ rel, seconds, px: size, k = 1, alpha: seen = 1, toCamera }) {
-      if (d.picture && !asked) { asked = true; loadMap(`/textures/deep/${d.picture}.webp`, (t) => { map.value = t }) }
-      root.position.set(rel[0] * k, rel[1] * k, rel[2] * k)
-      root.scale.setScalar((d.across / 2) * LY * k)
-      px.value = size
-      time.value = seconds % 5000
-      // Few dots when it is small, or they would pile up into plain white.
-      points?.geometry.setDrawRange(0, Math.max(12, Math.floor(size * size * (d.kind === 'open' || d.kind === 'pair' ? 0.9 : 0.7))))
-      alpha.value = seen
-      if (facing && toCamera) facing.quaternion.copy(toCamera)
     },
   }
 }
