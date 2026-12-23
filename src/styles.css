@@ -104,6 +104,7 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 0.35rem 1.25rem; }
 .facts dt { color: var(--color-dust); }
+.facts dd { text-wrap: pretty; }
 .event { display: block; width: 100%; cursor: pointer; }
 .event:hover > :first-child { text-decoration: underline; text-decoration-color: var(--color-sun); text-underline-offset: 0.2em; }
 
