@@ -335,19 +335,19 @@ const TO_EQUATOR = /* glsl */ `
 vec3 equator(vec3 d){ float y = -d.z, z = d.y; return vec3(d.x, .917482 * y - .397777 * z, .397777 * y + .917482 * z); }`
 
 export const SKY_FRAGMENT = /* glsl */ `
-uniform sampler2D uMap; varying vec3 vLocal;
+uniform sampler2D uMap; uniform float uFade; varying vec3 vLocal;
 ${TO_EQUATOR}
 void main(){
   vec3 d = equator(normalize(vLocal));
   vec2 uv = vec2(fract(.5 - atan(d.y, d.x) / 6.2831853), .5 + asin(clamp(d.z, -1., 1.)) / 3.14159265);
-  gl_FragColor = vec4(texture2D(uMap, uv).rgb * .55 + vec3(.0021, .0024, .0048), 1.);
+  gl_FragColor = vec4(texture2D(uMap, uv).rgb * .55 * uFade + vec3(.0021, .0024, .0048), 1.);
   #include <colorspace_fragment>
 }`
 export const SKY_VERTEX = `varying vec3 vLocal; void main(){ vLocal = position; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.); }`
 /** Every star at its real place, so the sky changes as you travel. Positions are in light-years from the Sun. */
 export const STAR_VERTEX = /* glsl */ `
 attribute vec3 aColor; attribute float aAbs; varying vec3 vColor;
-uniform float uDpr, uLift; uniform vec3 uEye;
+uniform float uDpr, uLift, uFade; uniform vec3 uEye;
 void main(){
   vec3 to = position - uEye;
   float far = length(to), home = length(position);
@@ -356,6 +356,7 @@ void main(){
   float bright = clamp(pow(10., -.17 * (mag - 2.2)), 0., 1.5);
   // Right next to one, the real globe takes over.
   bright *= smoothstep(.008, .012, far) * smoothstep(7.6, 6.2, mag);
+  bright *= uFade;
   vColor = aColor * bright;
   gl_Position = projectionMatrix * viewMatrix * vec4(normalize(to) * 900., 1.);
   if (bright < .01) gl_Position = vec4(2., 2., 2., 1.);
@@ -418,6 +419,60 @@ void main(){
   gl_FragColor = vec4(color * uStar * (light * 1.25) + color * .014 + uHigh * rim + own * (gas > .5 ? night : .4 + night * .6), 1.);
   #include <colorspace_fragment>
 }`
+
+/** The stars of a galaxy or cluster. Negative sizes are in pixels, positive ones are puffs of haze that grow with it. */
+export const CLOUD_VERTEX = /* glsl */ `
+attribute vec3 aColor; attribute float aSize; uniform float uDpr, uPx, uAlpha; varying vec3 vColor; varying float vPuff;
+void main(){
+  vPuff = step(0., aSize);
+  vec4 at = modelViewMatrix * vec4(position, 1.);
+  gl_Position = projectionMatrix * at;
+  float near = length(modelViewMatrix[3].xyz) / max(length(at.xyz), 1e-6);
+  gl_PointSize = aSize > 0. ? clamp(aSize * uPx * near * 2., 2., 220.) * uDpr : -aSize * uDpr * clamp(near, .8, 1.8);
+  vColor = aColor * uAlpha;
+}`
+export const CLOUD_FRAGMENT = `varying vec3 vColor; varying float vPuff;
+void main(){ float d = length(gl_PointCoord - .5) * 2.; float a = vPuff > .5 ? exp(-d * d * 4.) * smoothstep(1., .7, d) : smoothstep(1., .16, d);
+gl_FragColor = vec4(vColor * a, 1.);
+}`
+
+/** The galaxy survey, one dot each, in millions of light-years. */
+export const GALAXY_VERTEX = /* glsl */ `
+attribute float aLight; uniform vec3 uEye; uniform float uDpr, uAlpha, uLift; varying vec3 vColor;
+void main(){
+  vec3 to = position - uEye; float far = max(length(to), .01);
+  float seen = aLight * mix(40. / far, 1., uLift);
+  gl_Position = projectionMatrix * viewMatrix * vec4(to / far * 900., 1.);
+  gl_PointSize = clamp(1.3 + seen * 1.1, 1.3, 4.) * uDpr;
+  vColor = mix(vec3(1., .78, .56), vec3(.62, .74, 1.), fract(aLight * 37.7)) * clamp(.12 + seen * .3, .1, .9) * uAlpha;
+}`
+export const GALAXY_FRAGMENT = `varying vec3 vColor; void main(){ gl_FragColor = vec4(vColor * smoothstep(1., .1, length(gl_PointCoord - .5) * 2.), 1.);
+#include <colorspace_fragment>
+}`
+
+/** A flat picture that faces you, or for clouds nobody gave us a picture of, a painted stand-in. */
+export const NEBULA_FRAGMENT = /* glsl */ `
+uniform sampler2D uMap; uniform float uAlpha, uPainted, uSeed, uTime; uniform vec3 uTint; varying vec2 vUv;
+${NOISE}
+void main(){
+  vec3 color;
+  if (uPainted < .5) color = texture2D(uMap, vUv).rgb;
+  else if (uPainted > 2.5) {
+    // A flash with a shell racing out of it, again and again.
+    vec2 p = (vUv - .5) * 2.; float r = length(p), beat = fract(uTime / 5.), fall = exp(-beat * 4.);
+    float rays = pow(abs(cos(atan(p.y, p.x) * 3. + uSeed)), 24.) * exp(-r * 5.);
+    float ring = exp(-pow((r - beat * .95) * 16., 2.)) * (1. - beat) * (.6 + .8 * fbm(vec3(p * 3., uSeed)));
+    color = (vec3(1., .95, 1.) * exp(-r * r * 90.) + uTint * (exp(-r * 6.) * (.25 + fall) + rays * (.2 + fall) + ring * .7)) * smoothstep(1., .7, r);
+  } else {
+    vec2 p = (vUv - .5) * 2.; float r = length(p);
+    float n = fbm(vec3(p * 2.2, uSeed)), fine = fbm(vec3(p * 6.5 + n * 2., uSeed + 3.));
+    float body = uPainted > 1.5 ? smoothstep(.22, .5, r + (n - .5) * .25) * smoothstep(.85, .5, r + (fine - .5) * .3) : smoothstep(1., .1, r + (n - .5) * 1.3);
+    color = mix(uTint, vec3(.35, .55, 1.), smoothstep(.35, .75, n)) * body * (.15 + fine * fine * 2.2) * smoothstep(1., .75, r);
+  }
+  gl_FragColor = vec4(color * uAlpha, 1.);
+  #include <colorspace_fragment>
+}`
+export const FLAT_VERTEX = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`
 
 /** The band around a star where water could be liquid. */
 export const ZONE_FRAGMENT = /* glsl */ `

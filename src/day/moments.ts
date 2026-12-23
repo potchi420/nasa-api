@@ -4,7 +4,8 @@ import { SATELLITES } from '../../shared/satellites'
 import { BODIES, BODY } from '../space/bodies'
 import { birthdayStar, LY, type Birthday, type Star } from '../space/stars'
 import { type Pin } from '../space/store'
-import { ready, type DayData, type Exoplanet, type Flight, type Spacewalk } from './data'
+import { lastedText, vast } from '../space/deep'
+import { on, ready, type Cosmic, type DayData, type Exoplanet, type Flight, type Spacewalk } from './data'
 import { MILESTONES } from './milestones'
 import { dayFacts } from './sky'
 
@@ -59,7 +60,7 @@ function flyby(a: Asteroid): Moment {
   }
 }
 
-interface Extra { flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[] }
+interface Extra { flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[]; cosmic?: Cosmic }
 
 const monthOf = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 const span = (years: number) => (years < 1 / 12 ? plural(Math.max(1, Math.round(years * 365.25)), 'day') : years < 1.5 ? plural(Math.round(years * 12), 'month') : `${number(years, 1)} years`)
@@ -81,7 +82,27 @@ function starMoment(found: Birthday, planets: Exoplanet[]): Moment {
   }
 }
 
-export function buildMoments(day: string, data: DayData, { flights, spacewalks, planets, stars }: Extra, now = today(), at?: number): Moment[] {
+function cosmicMoments(day: string, cosmic: Cosmic): Moment[] {
+  const out: Moment[] = [], bursts = cosmic.bursts.filter(on(day)), waves = cosmic.waves.filter(on(day))
+  if (bursts.length) {
+    const i = bursts.reduce((best, b, k) => ((b[4] ?? 0) > (bursts[best][4] ?? 0) ? k : best), 0), [time, , , lasted, energy, by] = bursts[i], fierce = (energy ?? 0) > 1000
+    out.push({
+      id: 'burst', rank: fierce ? 73 : 43, focus: `deep-burst-${i}`, source: `NASA's ${by} telescope`, title: fierce ? 'One of the brightest flashes on record hit Earth' : 'A flash from a dying star hit Earth',
+      text: `At ${new Date(time * 1000).toISOString().slice(11, 16)} UTC a burst of gamma rays reached Earth${lasted ? ` and lasted ${lastedText(lasted)}` : ''}. ${(lasted ?? 9) < 2 ? 'Flashes this short usually mean two dead stars collided.' : 'Long flashes like this usually mean a huge star collapsed.'}${bursts.length > 1 ? ` It was one of ${bursts.length} that day.` : ''}`,
+    })
+  }
+  if (waves.length) {
+    const [name, time, ly, loose, a, b, left] = [...waves].sort((x, y) => y[4] + y[5] - x[4] - x[5])[0], lost = left ? a + b - left : 0
+    const pair = a < 3 ? 'Two neutron stars' : b < 3 ? 'A black hole and a neutron star' : 'Two black holes'
+    out.push({
+      id: 'wave', rank: 74, focus: 'deep-milky-way', radius: Math.min(ly, 1e9) * LY, source: 'LIGO, Virgo and KAGRA', title: `${pair} collided and shook space`,
+      text: `At ${new Date(time * 1000).toISOString().slice(11, 16)} UTC the ripples passed through Earth. The two weighed about ${number(a, a < 10 ? 1 : 0)} and ${number(b, b < 10 ? 1 : 0)} times as much as the Sun${lost > 0.5 ? `, and about ${number(lost, 1)} Suns' worth of that turned into waves` : ''}. It happened roughly ${vast(ly)} light-years away${loose > ly * 0.3 ? ', give or take a lot' : ''}${ly > 1e9 ? ', beyond the edge of this map' : ', somewhere out among these galaxies'}. Its name is ${name}.${waves.length > 1 ? ` It was one of ${waves.length} that day.` : ''}`,
+    })
+  }
+  return out
+}
+
+export function buildMoments(day: string, data: DayData, { flights, spacewalks, planets, stars, cosmic }: Extra, now = today(), at?: number): Moment[] {
   const out: Moment[] = []
   const past = day <= now
   for (const m of MILESTONES) if (m.day === day)
@@ -160,6 +181,8 @@ export function buildMoments(day: string, data: DayData, { flights, spacewalks, 
   out.push({ id: 'near', title: `${facts.nearest} was the closest planet`, text: `It was ${number(facts.nearestMillionKm)} million km away. Its light took ${number(facts.lightMinutes, 1)} minutes to reach Earth.${facts.visible.length ? ` ${list(facts.visible)} could be seen without a telescope.` : ''}`, rank: 25, focus: facts.nearest.toLowerCase(), source: 'Calculated' })
   const voyager = BODY.get('voyager-1')!
   if (day > '1977-09-20' && !out.some((m) => m.focus === 'voyager-1')) out.push({ id: 'voyager', title: 'Voyager 1 was on its way out', text: `It had been flying for ${number(daysBetween(voyager.launched!, day))} days. This is where it was.`, rank: 32, focus: 'voyager-1', source: 'JPL Horizons' })
+
+  if (cosmic) out.push(...cosmicMoments(day, cosmic))
 
   const found = past ? birthdayStar(day, at ?? Date.parse(`${now}T12:00:00Z`), stars) : null
   if (found) out.push(starMoment(found, planets))

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { LOADING, type DayData } from '../src/day/data'
 import { buildMoments, daylightAt, tourOf } from '../src/day/moments'
@@ -8,6 +9,8 @@ import { isRealDay } from '../shared/dates'
 
 const none = { flights: [], spacewalks: [], planets: [], stars: [] }
 const asteroid = { name: '2000 AA', diameterMinM: 10, diameterMaxM: 20, missKm: 100_000, missLunar: 0.3, speedKms: 9, hazardous: false, time: Date.parse('1998-07-14T04:00:00Z'), orbit: null }
+
+const places = new Set((JSON.parse(readFileSync('public/data/deep-sky.json', 'utf8')) as string[][]).map((d) => `deep-${d[0]}`))
 
 describe('moments', () => {
   it('leads with history when there is some', () => {
@@ -46,7 +49,7 @@ describe('moments', () => {
     expect(new Date(daylightAt('2020-01-05', -90)).getUTCHours()).toBe(18)
   })
   it('has real dates and places for every milestone', () => {
-    for (const m of MILESTONES) { expect(isRealDay(m.day), m.day).toBe(true); expect(BODY.has(m.focus), m.focus).toBe(true) }
+    for (const m of MILESTONES) { expect(isRealDay(m.day), m.day).toBe(true); expect(BODY.has(m.focus) || places.has(m.focus), m.focus).toBe(true) }
   })
   it('picks the overlay that covers the date', () => {
     expect(overlayFor('sea', '1998-07-14')?.layer).toContain('AVHRR')

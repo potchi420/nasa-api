@@ -18,7 +18,8 @@ export function distanceText(km: number): string {
   if (km < 1e6) return `${round(km)} km`
   if (km < 1e9) return `${round(km / 1e6, 1)} million km`
   if (km < 1e11) return `${round(km / 1e9, 2)} billion km`
-  return `${round(km / LY, km < 20 * LY ? 2 : 1)} light-years`
+  if (km > 1e6 * LY) return `${round(km / LY / 1e6, 1)} million light-years`
+  return `${round(km / LY, km < 20 * LY ? 2 : km < 1000 * LY ? 1 : 0)} light-years`
 }
 export function lightText(km: number): string {
   const s = km / 299_792.458
@@ -205,7 +206,7 @@ export default function ObjectPanel(props: Props) {
       <dl className="facts mt-5">
         {body.facts?.map(([name, value]) => <div key={name} className="contents"><dt>{name}</dt><dd>{value}</dd></div>)}
         {body.launched && <><dt>Launched</dt><dd>{formatDay(body.launched)}</dd></>}
-        {here && fromEarth != null && fromEarth > 0 && <><dt>{body.kind === 'satellite' ? 'Above the ground' : 'From Earth'}</dt><dd>{distanceText(body.kind === 'satellite' ? fromEarth - 6371 : fromEarth)}{fromEarth > 1e6 && fromEarth < 1e11 && <span className="block text-sm text-dust">{lightText(fromEarth)} at the speed of light</span>}</dd></>}
+        {here && body.kind !== 'deep' && fromEarth != null && fromEarth > 0 && <><dt>{body.kind === 'satellite' ? 'Above the ground' : 'From Earth'}</dt><dd>{distanceText(body.kind === 'satellite' ? fromEarth - 6371 : fromEarth)}{fromEarth > 1e6 && fromEarth < 1e11 && <span className="block text-sm text-dust">{lightText(fromEarth)} at the speed of light</span>}</dd></>}
         {here && fromSun != null && fromSun > 1e7 && fromSun < 1e11 && <><dt>From the Sun</dt><dd>{fromSun < 1.5 * AU ? distanceText(fromSun) : `${round(fromSun / AU, fromSun > 5 * AU ? 1 : 2)} times Earth's distance`}</dd></>}
       </dl>
       {star && <StarPart star={star} onDay={onDay} />}

@@ -5,7 +5,7 @@ import { DAY_MS } from './space/ephemeris'
 import { loadStars, type Star } from './space/stars'
 import type { Space } from './space/engine'
 import { getState, isPast, momentOf, setState, useSpace, type Pin } from './space/store'
-import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk } from './day/data'
+import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk, loadCosmic, on, type Cosmic } from './day/data'
 import { loadEarthImage, loadOverlay, loadSunPhoto, overlayFor } from './day/images'
 import { buildMoments, daylightAt, eventPins, tourOf, type Moment } from './day/moments'
 import ArchivePanel from './ui/ArchivePanel'
@@ -48,7 +48,7 @@ export default function App() {
   const sunView = useSpace((s) => s.sunView)
   const failed = useSpace((s) => s.failed)
   const data = useDayData(day)
-  const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[] }>({ flights: [], spacewalks: [], planets: [], stars: [] })
+  const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[]; cosmic?: Cosmic }>({ flights: [], spacewalks: [], planets: [], stars: [] })
   const [earthPhoto, setEarthPhoto] = useState<Loaded<{ satellite: string; day: string }>>({ status: 'loading' })
   const [sunPhoto, setSunPhoto] = useState<Loaded<{ by: string; taken: string }>>({ status: 'loading' })
   const [over, setOver] = useState<'idle' | 'loading' | 'ready' | 'none' | 'failed'>('idle')
@@ -73,8 +73,8 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    void Promise.all([collection<Flight>('flights'), collection<Spacewalk>('spacewalks'), collection<Exoplanet>('exoplanets'), loadStars()])
-      .then(([flights, spacewalks, planets, stars]) => setExtra({ flights, spacewalks, planets, stars: stars?.named ?? [] }))
+    void Promise.all([collection<Flight>('flights'), collection<Spacewalk>('spacewalks'), collection<Exoplanet>('exoplanets'), loadStars(), loadCosmic()])
+      .then(([flights, spacewalks, planets, stars, cosmic]) => setExtra({ flights, spacewalks, planets, stars: stars?.named ?? [], cosmic: cosmic ?? undefined }))
   }, [])
 
   useEffect(() => {
@@ -101,10 +101,11 @@ export default function App() {
     return () => { gone = true; made?.dispose(); engine.current = null; setSpace(null) }
   }, [address, select])
 
-  // Satellites and asteroids of the day.
+  // Satellites, asteroids and far-off flashes of the day.
+  const bursts = useMemo(() => extra.cosmic?.bursts.filter(on(day)), [extra.cosmic, day])
   useEffect(() => {
-    space?.setVisitors(day, ready(data.satellites) ? data.satellites.data : [], ready(data.asteroids) ? data.asteroids.data : [])
-  }, [space, day, data.satellites, data.asteroids])
+    space?.setVisitors(day, ready(data.satellites) ? data.satellites.data : [], ready(data.asteroids) ? data.asteroids.data : [], bursts)
+  }, [space, day, data.satellites, data.asteroids, bursts])
 
   const pins = useMemo<Pin[]>(() => {
     const all: Pin[] = SITES.filter((s) => s.from <= day).map((s) => ({

@@ -21,6 +21,15 @@ const NAMES: (keyof Sources)[] = ['picture', 'asteroids', 'fireball', 'sun', 'ev
 
 export interface Flight { t: string; d: string; e: string | null; c: string[] }
 export interface Spacewalk { t: string; d: string; v: string; h: string; s: string }
+/** A gamma-ray burst: when (s), ra, dec, seconds it lasted, energy received (1e-7 erg/cm2), which telescope. */
+export type Burst = [time: number, ra: number, dec: number, lasted: number | null, energy: number | null, by: 'Fermi' | 'Compton']
+/** Two dead stars colliding: name, when (s), light-years, uncertainty, and masses in Suns before and after. */
+export type Wave = [name: string, time: number, ly: number, loose: number, first: number, second: number, left: number | null]
+export interface Cosmic { bursts: Burst[]; waves: Wave[] }
+let cosmic: Promise<Cosmic | null> | null = null
+export const loadCosmic = () => (cosmic ??= fetch('/data/cosmic.json').then((r) => r.json() as Promise<Cosmic>).catch(() => { cosmic = null; return null }))
+/** Did it happen on this day (UTC)? */
+export const on = (day: string) => (e: Burst | Wave) => new Date((typeof e[0] === 'number' ? e[0] : (e[1] as number)) * 1000).toISOString().startsWith(day)
 export interface Exoplanet { t: string; star: string; ly: number; d: string; r: number | null; p: number | null }
 
 const all = <S,>(slot: S) => Object.fromEntries(NAMES.map((n) => [n, slot]))
