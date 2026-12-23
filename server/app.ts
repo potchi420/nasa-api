@@ -1,6 +1,7 @@
-import express, { type Response } from 'express'
+import express, { type Request, type Response } from 'express'
 import { dayProblem, daysBetween, today } from '../shared/dates.js'
 import { SourceError } from './lib/http.js'
+import { headlineOf, shareCard, sharePage } from './share.js'
 import { getPicture } from './sources/apod.js'
 import { getSun } from './sources/donki.js'
 import { getEvents } from './sources/eonet.js'
@@ -60,6 +61,33 @@ app.get('/api/weather/:day', (req, res) => {
   const problem = dayProblem(day) ?? (Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? null : 'That is not a place on Earth.')
   if (problem) return void res.status(400).json({ error: problem })
   return answer(res, keepFor(day), () => getWeather(day, Number(lat.toFixed(2)), Number(lon.toFixed(2))))
+})
+
+const word = (value: unknown) => (typeof value === 'string' && /^[a-z0-9-]{1,40}$/.test(value) ? value : undefined)
+/** Which planet or landing place a link points at, and nothing else that may be in it. */
+const placeIn = (req: Request) => {
+  const at = word(req.query.at), land = word(req.query.land), kept = new URLSearchParams({ ...(at && { at }), ...(land && { land }) }).toString()
+  return { at, land, query: kept && `?${kept}` }
+}
+
+// Link previews are sent here by vercel.json, and by the proxy in vite.config.ts. Everyone else gets the app.
+app.get('/day/:day', async (req, res) => {
+  const { day } = req.params, { at, land, query } = placeIn(req)
+  const host = String(req.headers['x-forwarded-host'] ?? req.headers.host), proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http'
+  res.set('Cache-Control', 'private, no-store')
+  if (dayProblem(day) || !/^[a-z0-9.-]+(:\d+)?$/i.test(host)) return void res.redirect('/')
+  res.type('html').send(sharePage(`${proto}://${host}`, day, query, await headlineOf(day, at, land)))
+})
+app.get('/api/share/:day/card.jpg', async (req, res) => {
+  const { day } = req.params, { at, land } = placeIn(req), problem = dayProblem(day)
+  if (problem) return void res.status(400).json({ error: problem })
+  try {
+    const card = await shareCard(day, headlineOf(day, at, land))
+    res.set('Cache-Control', `public, max-age=3600, s-maxage=86400, stale-while-revalidate=86400`).type('jpeg').send(card)
+  } catch (error) {
+    console.error(error)
+    res.status(502).json({ error: 'The picture could not be made' })
+  }
 })
 
 app.get('/api/archive/flybys', (_req, res) => answer(res, 86_400, () => getFlybys(today())))

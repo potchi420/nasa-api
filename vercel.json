@@ -1,8 +1,31 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": "vite",
+  "functions": {
+    "api/index.ts": {
+      "includeFiles": "{server/assets/**,public/data/flights.json}",
+      "maxDuration": 30
+    }
+  },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api" },
-    { "source": "/day/(.*)", "destination": "/index.html" }
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    },
+    {
+      "source": "/day/(.*)",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(facebookexternalhit|Facebot|Twitterbot|WhatsApp|Discordbot|Slackbot|TelegramBot|LinkedInBot|Pinterest|redditbot|SkypeUriPreview|Applebot|Bluesky|Mastodon|vkShare|Viber|Embedly|Iframely).*"
+        }
+      ],
+      "destination": "/api"
+    },
+    {
+      "source": "/day/(.*)",
+      "destination": "/index.html"
+    }
   ]
 }

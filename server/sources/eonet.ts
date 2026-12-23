@@ -16,7 +16,7 @@ export function toEvents(body: unknown, day: string): EarthEvent[] {
     const spot = event.geometry.filter((g) => g.type === 'Point').sort((a, b) => off(a) - off(b))[0]
     if (!spot) return []
     const [lon, lat] = spot.coordinates as number[]
-    return [{ title: event.title, kind: event.categories[0]?.title ?? 'Event', lat, lon, time: spot.date, link: event.link }]
+    return [{ title: event.title.replace(/\s+/g, ' '), kind: event.categories[0]?.title ?? 'Event', lat, lon, time: spot.date, link: event.link }]
   })
 }
 
