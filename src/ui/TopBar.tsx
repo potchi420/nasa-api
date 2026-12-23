@@ -4,8 +4,10 @@ import { BODIES } from '../space/bodies'
 import type { Space } from '../space/engine'
 import { setState, useSpace } from '../space/store'
 
-const KIND: Record<string, string> = { star: 'Star', planet: 'Planet', dwarf: 'Dwarf planet', moon: 'Moon', craft: 'Spacecraft', asteroid: 'Asteroid', comet: 'Comet', satellite: 'Satellite', flyby: 'Passing asteroid' }
+const KIND: Record<string, string> = { star: 'Star', planet: 'Planet', dwarf: 'Dwarf planet', moon: 'Moon', craft: 'Spacecraft', asteroid: 'Asteroid', comet: 'Comet', satellite: 'Satellite', flyby: 'Passing asteroid', distant: 'Star' }
 const FIRST = ['sun', 'earth', 'moon', 'mars', 'jupiter', 'saturn', 'pluto', 'voyager-1', 'webb', 'cassini', 'halley', 'apophis']
+/** Stars worth offering before anyone types. */
+const FIRST_STARS = ['star-proxima-centauri', 'star-sirius', 'star-betelgeuse']
 
 function Search({ onSelect, space }: { onSelect: (id: string) => void; space: Space | null }) {
   const id = useId()
@@ -16,9 +18,11 @@ function Search({ onSelect, space }: { onSelect: (id: string) => void; space: Sp
   const day = useSpace((s) => s.day)
   const found = useMemo(() => {
     const q = text.trim().toLowerCase()
-    if (!q) return FIRST.map((f) => BODIES.find((b) => b.id === f)!)
-    return [...BODIES, ...(space?.visitors ?? [])].filter((b) => `${b.name} ${b.aliases ?? ''} ${b.parent ?? ''} ${b.id} ${KIND[b.kind]}`.toLowerCase().includes(q))
-      .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q))).slice(0, 14)
+    const stars = space && (q ? space.findStars(q) : FIRST_STARS.map((s) => space.starInfo(s)).filter((s) => s !== undefined)).map((s) => ({ id: s.id, name: s.name, kind: 'distant' as const }))
+    if (!q) return [...FIRST.map((f) => BODIES.find((b) => b.id === f)!), ...(stars ?? [])]
+    const here = [...BODIES, ...(space?.visitors ?? [])].filter((b) => `${b.name} ${b.aliases ?? ''} ${b.parent ?? ''} ${b.id} ${KIND[b.kind]}`.toLowerCase().includes(q))
+      .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q))).slice(0, 12)
+    return [...here, ...(stars ?? []).slice(0, Math.max(5, 14 - here.length))]
     // The day matters because satellites and passing asteroids come and go.
   }, [text, space, day, open])
 
@@ -42,7 +46,7 @@ function Search({ onSelect, space }: { onSelect: (id: string) => void; space: Sp
     <div className="relative w-full max-w-72">
       <input
         ref={box} type="text" role="combobox" aria-expanded={open} aria-controls={`${id}-list`} aria-activedescendant={open && found[at] ? `${id}-${at}` : undefined}
-        aria-label="Go to a planet, moon or spacecraft" placeholder="Go to…" autoComplete="off" spellCheck={false} className="search" value={text}
+        aria-label="Go to a planet, moon, spacecraft or star" placeholder="Go to…" autoComplete="off" spellCheck={false} className="search" value={text}
         onFocus={() => { setOpen(true); setAt(0) }} onBlur={() => setOpen(false)} onChange={(e) => { setText(e.target.value); setAt(0); setOpen(true) }}
         onKeyDown={(e) => {
           if (e.key === 'ArrowDown') { e.preventDefault(); setAt((at + 1) % Math.max(1, found.length)) }

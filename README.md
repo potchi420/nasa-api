@@ -22,11 +22,15 @@ Open http://localhost:5173. Copy `.env.example` to `.env` and add a free key fro
 | `npm run build` | Type check and production build |
 | `npm run data:paths` | Fetch the spacecraft, comet and asteroid paths again from JPL |
 | `npm run data:archive` | Fetch the archive lists again (spacewalks, patents, software and so on) |
-| `npm run data:belt`, `data:stars` | Fetch the asteroid belt and the star catalogue again |
+| `npm run data:belt` | Fetch the asteroid belt again |
+
+Two Python scripts prepare the heavy files from downloads listed at the top of each: `scripts/build-maps.py` (surface maps, terrain, clouds, rings) and `scripts/build-stars.py` (stars).
 
 ## Controls
 
 Drag to turn, scroll or pinch to zoom, click anything to fly to it. Click Earth to get the weather at that spot. The bar at the bottom moves time.
+
+Close to Earth, the Moon or Mars, sharper pictures of the ground load for the part you are looking at. Zoom far out, or search for a star, to leave the solar system.
 
 Links keep the date and the place, for example `/day/1989-08-25?at=voyager-2`.
 
@@ -48,6 +52,10 @@ Also `GET /api/weather/YYYY-MM-DD?lat=&lon=`, `/api/archive/flybys` and `/api/ar
 
 Positions of planets and moons are calculated. Spacecraft paths come from JPL Horizons. Sizes and distances are to scale. Small asteroids are drawn as plain rocks, and craft without a light NASA model get a simple stand-in; the panel says so in both cases.
 
+Mountains and craters on the Moon and Mars come from laser height maps and are to scale. On days with no satellite photo, Earth wears the clouds of 20 March 2020. Stars are at their measured distances, but their sizes and temperatures are estimates and their surfaces are imagined. Their slow drift over the years is left out.
+
+Phones and computers with little memory get smaller maps and a lighter space station.
+
 ## Credits
 
-Satellite pictures and overlays: NASA GIBS. Events: NASA EONET. Weather: NASA POWER. Sun photos: SOHO and SDO through Helioviewer. Flares and storms: NASA CCMC DONKI. Paths, flybys, fireballs and asteroid orbits: NASA/JPL. Satellites: NASA SSCWeb. Mars photos: NASA/JPL-Caltech. Spacecraft models: NASA 3D Resources. Bright stars: NASA HEASARC. Planets of other stars: NASA Exoplanet Archive. Biology studies: NASA OSDR. Crewed flights: Wikidata.
+Satellite pictures and overlays: NASA GIBS. Events: NASA EONET. Weather: NASA POWER. Sun photos: SOHO and SDO through Helioviewer. Flares and storms: NASA CCMC DONKI. Paths, flybys, fireballs and asteroid orbits: NASA/JPL. Satellites: NASA SSCWeb. Mars photos: NASA/JPL-Caltech. Spacecraft models: NASA 3D Resources. Stars: ESA Gaia DR3 and Hipparcos, with names from Wikidata. This work has made use of data from the European Space Agency mission Gaia, processed by the Gaia Data Processing and Analysis Consortium. Close-up maps of the Moon and Mars: NASA Solar System Treks (LRO and Viking). Heights: LRO LOLA and MGS MOLA. Saturn's rings and Jupiter: NASA/JPL/Space Science Institute, Cassini. Planets of other stars: NASA Exoplanet Archive. Biology studies: NASA OSDR. Crewed flights: Wikidata.

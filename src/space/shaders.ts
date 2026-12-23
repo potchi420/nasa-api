@@ -1,6 +1,7 @@
 const NOISE = /* glsl */ `
 float hash(vec3 p){ p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-float noise(vec3 x){
+float noise(vec3 x){ x += vec3(5., 17., 41.); // The hash treats x, y and z alike, which would mirror the pattern.
+
   vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
   return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
              mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
@@ -15,52 +16,130 @@ const DEPTH_F = '#include <common>\n#include <logdepthbuf_pars_fragment>\n'
 export const BALL_VERTEX = /* glsl */ `
 ${DEPTH_V}
 varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vWorld; varying vec2 vUv;
+#ifdef TERRAIN
+uniform sampler2D uHeight; uniform vec3 uLift;
+#endif
 void main(){
   vLocal = normalize(position); vUv = uv;
   vNormalW = normalize(mat3(modelMatrix) * normal);
-  vec4 world = modelMatrix * vec4(position, 1.); vWorld = world.xyz;
+  vec3 at = position;
+  #ifdef TERRAIN
+  // Real mountains at their real height.
+  at *= 1. + (uLift.x + texture2D(uHeight, uv).r * uLift.y) / uLift.z;
+  #endif
+  vec4 world = modelMatrix * vec4(at, 1.); vWorld = world.xyz;
   gl_Position = projectionMatrix * viewMatrix * world;
   #include <logdepthbuf_vertex>
 }`
 
 const RING = /* glsl */ `
-// Saturn's rings by distance from its centre in km: C, B, the Cassini gap, A and the thin Encke gap.
-float ring(float r){
-  float n = .72 + .28 * noise(vec3(r * .0021, 0., 0.)) - .22 * noise(vec3(r * .011, 7., 0.));
-  float c = smoothstep(74500., 76000., r) * (1. - smoothstep(91500., 92200., r)) * .22;
-  float b = smoothstep(91500., 93500., r) * (1. - smoothstep(117300., 117700., r)) * .95;
-  float d = smoothstep(117300., 117700., r) * (1. - smoothstep(121900., 122300., r)) * .1;
-  float a = smoothstep(121900., 122300., r) * (1. - smoothstep(136500., 136900., r)) * .68;
-  a *= 1. - .9 * smoothstep(200., 100., abs(r - 133580.));
-  return (a + b + c + d) * n;
+uniform sampler2D uRings;
+// Saturn's rings by distance from its centre in km, from a strip Cassini photographed. Colour, and how much light they stop.
+vec4 ring(float r){
+  float x = (r - 72200.) / 70800.;
+  if (x < .03 || x > .985) return vec4(0.);
+  vec3 seen = texture2D(uRings, vec2(x, .5)).rgb;
+  float bright = max(seen.r, max(seen.g, seen.b));
+  float dense = x < .279 ? bright * .75 : x < .643 ? .84 + bright * .3 : x < .7 ? bright * .5 : x < .912 ? .74 * smoothstep(.02, .22, bright) : bright * .35;
+  dense *= smoothstep(.03, .045, x);
+  return vec4(pow(seen, vec3(.72)) * 1.05, clamp(dense, 0., .98));
+}`
+
+/** The sharp close-up, laid over the whole-planet map. */
+const PATCH = /* glsl */ `
+uniform sampler2D uPatch; uniform vec4 uPatchBox; uniform float uPatchMix;
+vec3 patchAt(vec2 uv, out float share){
+  vec2 at = vec2(fract(uv.x - uPatchBox.x), uv.y - uPatchBox.y) / uPatchBox.zw;
+  vec2 edge = smoothstep(vec2(0.), vec2(.08), at) * smoothstep(vec2(1.), vec2(.92), at);
+  if (uPatchBox.z > .99) edge.x = 1.;
+  share = edge.x * edge.y * uPatchMix;
+  return at.y < 0. || at.y > 1. || at.x > 1. ? vec3(0.) : textureLod(uPatch, at, max(0., log2(length(fwidth(at * vec2(textureSize(uPatch, 0))))) - .3)).rgb;
 }`
 
 export const BODY_FRAGMENT = /* glsl */ `
 ${DEPTH_F}
-uniform sampler2D uMap; uniform float uHasMap, uAir, uRing, uRough; uniform vec3 uColor, uSun, uNorth, uCenter;
+uniform sampler2D uMap; uniform float uHasMap, uAir, uRing, uRough, uFlow, uTime; uniform vec3 uColor, uSun, uNorth, uCenter;
 varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vWorld; varying vec2 vUv;
 ${NOISE}
 ${RING}
+${PATCH}
+#ifdef TERRAIN
+uniform sampler2D uSlope, uHeight; uniform vec3 uLift, uSunL; uniform float uHasSlope; uniform mat3 uTurn;
+float heightAt(vec3 p){
+  vec2 uv = vec2(fract(atan(p.z, -p.x) * .15915494), asin(clamp(p.y, -1., 1.)) * .31830989 + .5);
+  return uLift.x + textureLod(uHeight, uv, 0.).r * uLift.y;
+}
+// Walks from the ground towards the Sun and looks for higher ground in the way.
+float sunlight(vec3 p, float up){
+  if (up > .42 || up < -.12 || uLift.y == 0.) return 1.;
+  float here = heightAt(p) + uLift.y * .006, open = 1.;
+  for (int i = 1; i <= 16; i++) {
+    float d = 3.2 * pow(float(i), 1.5);
+    vec3 q = p * (uLift.z + here) + uSunL * d;
+    float r = length(q);
+    open = min(open, 1. - smoothstep(0., .25 + d * .012, heightAt(q / r) - (r - uLift.z)));
+  }
+  return open;
+}
+#endif
+// Clouds of a giant planet drift in lanes. Two copies fade into each other so the map never tears.
+vec3 drift(vec2 uv){
+  float lat = (uv.y - .5) * 3.14159, edge = cos(lat);
+  vec2 swirl = vec2(noise(vLocal * 11.) - .5, (noise(vLocal * 13. + 7.) - .5) * .5) * .012;
+  vec2 lane = vec2(sin(lat * 23.) * .011 + .004, 0.) + swirl;
+  float a = fract(uTime / 90.), b = fract(a + .5);
+  vec2 dx = dFdx(uv), dy = dFdy(uv);
+  if (abs(dx.x) > .5) dx.x = 0.; if (abs(dy.x) > .5) dy.x = 0.;
+  vec3 one = textureGrad(uMap, uv + lane * (a - .5) * edge, dx, dy).rgb, two = textureGrad(uMap, uv + lane * (b - .5) * edge, dx, dy).rgb;
+  return mix(one, two, abs(a - .5) * 2.);
+}
 void main(){
   #include <logdepthbuf_fragment>
   vec3 n = normalize(vNormalW), toEye = normalize(-vWorld);
   vec3 ground = uColor;
-  if (uHasMap > .5) ground = texture2D(uMap, vUv).rgb;
+  if (uHasMap > .5) {
+    ground = uFlow > 0. ? drift(vUv) : texture2D(uMap, vUv).rgb;
+    if (uFlow > 0.) {
+      // The best map is still soft from up close, so fine cloud streaks are added that average out to nothing.
+      float fine = noise(vec3(vLocal.y * 95., vLocal.xz * 3.)) + noise(vec3(vLocal.y * 260., vLocal.xz * 9. + uTime * .01)) * .6 - .8;
+      ground *= 1. + fine * .1 * uFlow;
+    }
+    float share; vec3 close = patchAt(vUv, share);
+    if (share > .001) {
+      // Take the detail from the close-up and the overall colour from the planet's own map.
+      float level = 4.;
+      float match = level + log2(max(float(textureSize(uPatch, 0).x) / (uPatchBox.z * float(textureSize(uMap, 0).x)), .01));
+      vec2 at = vec2(fract(vUv.x - uPatchBox.x), vUv.y - uPatchBox.y) / uPatchBox.zw;
+      vec3 wash = textureLod(uMap, vUv, level).rgb / max(textureLod(uPatch, at, match).rgb, .04);
+      ground = mix(ground, close * clamp(wash, .4, 2.2), share);
+    }
+  }
   else if (uRough > 0.) {
     float rock = fbm(vLocal * 6. + 3.), pits = fbm(vLocal * 21.);
     ground = uColor * (.45 + rock * .8) * (.75 + pits * .5);
     // Bend the light with the same noise so plain rocks look rough.
     n = normalize(n + (vec3(noise(vLocal * 9.), noise(vLocal * 9. + 5.), noise(vLocal * 9. + 11.)) - .5) * uRough);
   } else ground = uColor * (.96 + .06 * sin(vLocal.y * 14.));
+  float smoothFacing = dot(n, uSun), open = 1.;
+  #ifdef TERRAIN
+  if (uHasSlope > .5) {
+    vec2 s = texture2D(uSlope, vUv).rg * 2. - 1.; s = sign(s) * s * s;
+    float ring = max(length(vLocal.xz), .03);
+    vec3 east = vec3(vLocal.z, 0., -vLocal.x) / ring, north = vec3(0., 1., 0.) - vLocal * vLocal.y; north /= max(length(north), .03);
+    n = normalize(uTurn * (vLocal - east * s.x - north * s.y));
+    open = sunlight(vLocal, smoothFacing);
+  }
+  #endif
   float facing = dot(n, uSun);
   float light = uAir > 0. ? smoothstep(-.08 * uAir, 1., facing) : max(facing, 0.);
+  light *= open * smoothstep(-.12, .02, smoothFacing + .1 * step(uRough, 0.));
   if (uRing > .5) {
     vec3 p = vWorld - uCenter;
     float t = -dot(p, uNorth) / dot(uSun, uNorth);
-    if (t > 0.) light *= 1. - .8 * ring(length(p + uSun * t));
+    if (t > 0.) light *= 1. - .92 * ring(length(p + uSun * t)).a;
   }
-  float rim = pow(1. - max(dot(n, toEye), 0.), 3.);
-  vec3 color = ground * (light * 1.25 + .012) + uColor * rim * light * .5 * uAir;
+  float rim = pow(1. - max(dot(normalize(vNormalW), toEye), 0.), 3.);
+  vec3 color = ground * (light * 1.25 + .012) + uColor * rim * max(smoothFacing, 0.) * .5 * uAir;
   gl_FragColor = vec4(color, 1.);
   #include <colorspace_fragment>
 }`
@@ -74,22 +153,30 @@ ${RING}
 void main(){
   #include <logdepthbuf_fragment>
   vec3 p = vWorld - uCenter;
-  float alpha = ring(length(p));
+  float r = length(p);
+  vec4 seen = ring(r);
+  if (seen.a < .004) discard;
+  // Grain finer than the photo, faded out before it could shimmer.
+  float grain = noise(vec3(r * .021, 3., 0.)) + noise(vec3(r * .09, 9., 0.)) - 1.;
+  seen.rgb *= 1. + grain * .22 * smoothstep(60., 6., fwidth(r));
   // In Saturn's shadow?
   float along = dot(p, uSun);
   float off = length(p - uSun * along);
-  float shade = along < 0. ? smoothstep(uRadius * .96, uRadius * 1.0, off) : 1.;
-  // Seen from the unlit side, only light that leaks through reaches you.
+  float shade = along < 0. ? smoothstep(uRadius * .955, uRadius * .985, off) : 1.;
+  // Seen from the unlit side, only light that leaks through reaches you, and least of all where the ring is dense.
   float side = sign(dot(uSun, uNorth)) * sign(dot(-vWorld, uNorth));
-  float lit = mix(.28, 1., step(0., side)) * shade;
-  gl_FragColor = vec4(vec3(.86, .78, .64) * (lit * 1.1 + .015), alpha);
+  float lit = (side > 0. ? 1. : mix(.62, .16, seen.a)) * shade;
+  // Ice throws light straight back, so the rings brighten when the Sun is behind you.
+  float back = pow(max(dot(normalize(-vWorld), uSun), 0.), 24.);
+  gl_FragColor = vec4(seen.rgb * (lit * (1.05 + back * .35) + .012), seen.a);
   #include <colorspace_fragment>
 }`
 
 export const EARTH_FRAGMENT = /* glsl */ `
 ${DEPTH_F}
-uniform sampler2D uBase, uDay, uNight, uOver; uniform float uMix, uOverMix; uniform vec3 uSun;
-varying vec2 vUv; varying vec3 vNormalW; varying vec3 vWorld;
+uniform sampler2D uBase, uDay, uNight, uOver, uClouds; uniform float uMix, uOverMix, uTime, uCloudMix; uniform vec3 uSun, uSunL;
+varying vec2 vUv; varying vec3 vNormalW; varying vec3 vWorld; varying vec3 vLocal;
+${PATCH}
 float brightness(vec2 uv){ vec3 c = texture2D(uDay, uv).rgb; return max(c.r, max(c.g, c.b)); }
 void main(){
   #include <logdepthbuf_fragment>
@@ -101,13 +188,26 @@ void main(){
                                          min(brightness(vUv + vec2(0., px.y)), brightness(vUv - vec2(0., px.y)))));
   float seen = smoothstep(.006, .028, least);
   vec3 ground = mix(base * 1.25, day, seen * uMix);
+  float share; vec3 close = patchAt(vUv, share);
+  if (uMix > .5) { ground = mix(ground, close, share * smoothstep(.02, .06, max(close.r, max(close.g, close.b)))); } else ground = mix(ground, close * 1.25, share);
+  // Open sea mirrors the Sun; land and cloud don't.
+  float sea = smoothstep(.0, .05, base.b - base.r * 1.35) * (1. - smoothstep(.12, .4, ground.r));
+  // Days without a photo borrow the clouds of another day, drifting, with their shadows.
+  vec2 blown = vec2(uTime * .00012, 0.);
+  float cloud = texture2D(uClouds, vUv + blown).r * uCloudMix;
+  float under = texture2D(uClouds, vUv + blown + vec2(dot(uSunL, vec3(vLocal.z, 0., -vLocal.x)), uSunL.y) * .0022).r * uCloudMix;
+  ground = mix(ground * (1. - under * .45), vec3(.93), cloud * .92);
   vec4 over = texture2D(uOver, vUv);
   vec3 n = normalize(vNormalW), toEye = normalize(-vWorld);
   float facing = dot(n, uSun);
   float light = smoothstep(-.1, .7, facing);
   float rim = pow(1. - max(dot(n, toEye), 0.), 3.);
   vec3 cities = texture2D(uNight, vUv).rgb; cities = max(cities - .06, 0.) * vec3(1.5, 1.2, .8);
-  vec3 color = ground * (light * 1.2 + .012) + cities * (1. - smoothstep(-.18, .04, facing));
+  // Low sunlight comes through more air and turns red.
+  vec3 sunset = mix(vec3(1., .52, .3), vec3(1.), smoothstep(-.02, .3, facing));
+  float glint = pow(max(dot(reflect(-uSun, n), toEye), 0.), 70.) * .5 + pow(max(dot(reflect(-uSun, n), toEye), 0.), 9.) * .07;
+  cities *= 1. - cloud * .8;
+  vec3 color = ground * (sunset * light * 1.2 + .012) + vec3(1., .9, .72) * glint * sea * (1. - cloud) * smoothstep(0., .2, facing) + cities * (1. - smoothstep(-.18, .04, facing));
   color = mix(color, over.rgb * (light * .7 + .3), over.a * uOverMix);
   color += vec3(.18, .42, .9) * rim * light * .8;
   gl_FragColor = vec4(color, 1.);
@@ -116,13 +216,15 @@ void main(){
 
 export const AIR_FRAGMENT = /* glsl */ `
 ${DEPTH_F}
-uniform vec3 uSun, uTint; varying vec3 vNormalW; varying vec3 vWorld;
+uniform vec3 uSun, uTint, uDusk; varying vec3 vNormalW; varying vec3 vWorld;
 void main(){
   #include <logdepthbuf_fragment>
   vec3 n = normalize(vNormalW), toEye = normalize(-vWorld);
   float edge = pow(clamp(dot(n, -toEye) * 3.4, 0., 1.), 2.4);
-  float light = smoothstep(-.25, .6, dot(n, uSun));
-  gl_FragColor = vec4(uTint * edge * light, edge * light);
+  float sun = dot(n, uSun), light = smoothstep(-.25, .5, sun);
+  // A warm band where day turns to night.
+  vec3 tint = mix(uTint, uDusk, smoothstep(.22, -.08, sun) * .75);
+  gl_FragColor = vec4(tint * edge * light, edge * light);
 }`
 
 /** A photo of the Sun, taken from Earth, laid over the half that faced us that day. */
@@ -242,12 +344,54 @@ void main(){
   #include <colorspace_fragment>
 }`
 export const SKY_VERTEX = `varying vec3 vLocal; void main(){ vLocal = position; gl_Position = projectionMatrix * viewMatrix * modelMatrix * vec4(position, 1.); }`
+/** Every star at its real place, so the sky changes as you travel. Positions are in light-years from the Sun. */
 export const STAR_VERTEX = /* glsl */ `
-attribute vec3 aColor; attribute float aSize; varying vec3 vColor; uniform float uDpr;
-void main(){ vColor = aColor; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); gl_PointSize = aSize * uDpr; }`
+attribute vec3 aColor; attribute float aAbs; varying vec3 vColor;
+uniform float uDpr, uLift; uniform vec3 uEye;
+void main(){
+  vec3 to = position - uEye;
+  float far = length(to), home = length(position);
+  // How bright it looks from here. Zoomed out, the neighbourhood is lifted so its many dim stars show.
+  float mag = aAbs + 5. * log(max(far, 1e-5) / 32.61564) / 2.302585 - uLift * (1. - smoothstep(115., 150., home));
+  float bright = clamp(pow(10., -.17 * (mag - 2.2)), 0., 1.5);
+  // Right next to one, the real globe takes over.
+  bright *= smoothstep(.008, .012, far) * smoothstep(7.6, 6.2, mag);
+  vColor = aColor * bright;
+  gl_Position = projectionMatrix * viewMatrix * vec4(normalize(to) * 900., 1.);
+  if (bright < .01) gl_Position = vec4(2., 2., 2., 1.);
+  gl_PointSize = clamp(5.4 - mag * .55, 2., 9.) * uDpr;
+}`
 export const STAR_FRAGMENT = `varying vec3 vColor;
 void main(){ float a = smoothstep(.5, .08, length(gl_PointCoord - .5)); gl_FragColor = vec4(vColor * a, a);
 #include <colorspace_fragment>
+}`
+
+/** The surface of another star. */
+export const FAR_SUN_FRAGMENT = /* glsl */ `
+${DEPTH_F}
+uniform float uTime, uGrain; uniform vec3 uTint;
+varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vWorld;
+${NOISE}
+void main(){
+  #include <logdepthbuf_fragment>
+  float cells = fbm(vLocal * uGrain + vec3(0., uTime * .03, 0.)), fine = fbm(vLocal * uGrain * 4. - uTime * .04);
+  float facing = max(dot(normalize(vNormalW), normalize(-vWorld)), 0.);
+  float heat = smoothstep(.2, .8, cells * .65 + fine * .45);
+  vec3 color = mix(uTint * uTint * .62, mix(uTint, vec3(1.), .35), heat) * (.42 + .85 * sqrt(facing));
+  gl_FragColor = vec4(color, 1.);
+  #include <colorspace_fragment>
+}`
+
+/** How far light from the chosen day has travelled. */
+export const BUBBLE_FRAGMENT = /* glsl */ `
+${DEPTH_F}
+uniform float uAlpha; varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vWorld;
+void main(){
+  #include <logdepthbuf_fragment>
+  float facing = abs(dot(normalize(vNormalW), normalize(-vWorld)));
+  float rim = pow(1. - facing, 4.);
+  gl_FragColor = vec4(vec3(1., .72, .32), (rim * .55 + .025) * uAlpha);
+  #include <colorspace_fragment>
 }`
 
 /** Dust and gas blown straight away from the Sun. */

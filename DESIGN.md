@@ -9,4 +9,5 @@
 - **Colour:** `--ink #07080f` ground, `deep #0d0f1a` panels, `raised #191c2b` fields, `--moon #e9e6dc` text, `--dust #a9a8b3` secondary text, `--sun #ffb43a` for the one thing to act on, what is switched on, and what you are looking at.
 - **Motion:** the camera flies one curved path between places. Time is the only other thing that moves.
 - **Reduced motion:** the camera cuts instead of flying, and dates change at once.
+- **Light bubble:** among the stars, a thin `--sun` sphere shows how far light from the chosen day has travelled.
 - **Avoid:** cards inside panels, kickers above headings, glows on interface elements, fake instrument readouts.

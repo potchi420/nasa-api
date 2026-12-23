@@ -1,25 +1,29 @@
 import {
-  AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, Mesh, PerspectiveCamera, Points,
-  Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, BackSide, LinearFilter,
+  AdditiveBlending, AmbientLight, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
 } from 'three'
 import type { Asteroid, SatelliteTrack } from '../../shared/types'
 import { SATELLITES } from '../../shared/satellites'
 import { today } from '../../shared/dates'
 import { BODIES, BODY, type Body } from './bodies'
 import {
-  add, AU, axesAt, cross, DAY_MS, dot, fromEquator, J2000, latLon, length, lockedAxes, mix, moonAt, MOON_PERIOD, passAt, passOf, planetAt, PLANETS,
+  add, AU, axesAt, cross, DAY_MS, dot, J2000, latLon, length, lockedAxes, mix, moonAt, MOON_PERIOD, passAt, passOf, planetAt, PLANETS,
   scale, sub, surfacePoint, unit, type Axes, type Pass, type Vec,
 } from './ephemeris'
 import { loadMap, makeGlobe, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
+import { hasCloseUp, loadPatch } from './closeup'
+import { glow, loadStars, LY, starAt, starBody, type Catalogue } from './stars'
 import { loadPaths, pathAt, pathSpan } from './paths'
-import { BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX } from './shaders'
+import { BALL_VERTEX, BUBBLE_FRAGMENT, BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX } from './shaders'
 import { FIRST_TIME, getState, LAST_TIME, momentOf, reducedMotion, setState, type Pin } from './store'
 import { Orbit, Path } from './trails'
 
 const FOV = 40
 const HALF_TAN = Math.tan((FOV * Math.PI) / 360)
-const FARTHEST = 6e10
-const RANK: Record<Body['kind'], number> = { star: 0, planet: 1, dwarf: 3, moon: 4, comet: 5, craft: 6, asteroid: 7, flyby: 8, satellite: 9 }
+const FARTHEST = 900 * LY
+/** Light-years from the Sun at which the planets shrink into it and the stars get names. */
+const STAR_SCALE = 0.03
+const YEAR_MS = 31_557_600_000
+const RANK: Record<Body['kind'], number> = { star: 0, planet: 1, distant: 2, dwarf: 3, moon: 4, comet: 5, craft: 6, asteroid: 7, flyby: 8, satellite: 9 }
 /** How far a planet's own gravity rules, in km: inside it a craft's path is drawn around the planet. */
 const REACH: Record<string, number> = { mercury: 2e5, venus: 1e6, earth: 2.2e6, mars: 1e6, jupiter: 3e7, saturn: 3e7, uranus: 2e7, neptune: 2e7, pluto: 3e6 }
 
@@ -46,7 +50,7 @@ interface Flight {
   r0: number; r1: number; w0: number; w1: number; span: number; length: number
   yaw0: number; yaw1: number; pitch0: number; pitch1: number
 }
-export interface Aim { distance?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean }
+export interface Aim { distance?: number; radius?: number; lat?: number; lon?: number; direction?: Vec; instant?: boolean }
 
 const RHO = 1.35
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
@@ -92,12 +96,17 @@ export class Space {
   private abort = new AbortController()
   private observer: ResizeObserver
   private speed = 0
+  /** Enough screen and memory for the large maps? */
+  private sharp = true
 
   constructor(private canvas: HTMLCanvasElement, private labels: HTMLElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance' })
     this.renderer.setClearColor('#07080f')
-    prepare(this.renderer.capabilities.getMaxAnisotropy(), () => { this.dirty = true })
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8
+    this.sharp = this.renderer.capabilities.maxTextureSize >= 8192 && memory > 4 && Math.min(screen.width, screen.height) >= 700
+    prepare(this.renderer.capabilities.getMaxAnisotropy(), this.sharp, () => { this.dirty = true })
     this.scene.add(this.light, this.light.target, new AmbientLight('#a9b6dc', 0.42))
+    this.addReflections()
     this.addSky()
     for (const body of BODIES) this.addNode(body, this.mover(body))
     const max = 120
@@ -114,10 +123,10 @@ export class Space {
   }
 
   async start(day: string, focus: string) {
-    await loadPaths()
+    await Promise.all([loadPaths(), focus.startsWith('star-') ? loadStars() : null])
     this.time = momentOf(day)
     this.place()
-    const node = this.nodes.get(focus)?.here ? focus : 'earth'
+    const node = this.exists(focus) ? focus : 'earth'
     this.flyTo(node, { instant: true })
     setState({ ready: true })
     void this.addBelt()
@@ -169,7 +178,6 @@ export class Space {
     this.nodes.delete(id)
   }
 
-  /** Satellites and passing asteroids exist only for the day they were loaded for. */
   /** Satellites and passing asteroids that are there on this day only. */
   get visitors(): Body[] { return [...this.nodes.values()].map((n) => n.body).filter((b) => b.kind === 'satellite' || b.kind === 'flyby') }
 
@@ -252,6 +260,25 @@ export class Space {
     this.dirty = true
   }
 
+  /** What metal mirrors: a hard Sun, a soft blue glow from below and otherwise black space. */
+  private addReflections() {
+    const room = new Scene()
+    const ball = (color: string, k: number, size: number, x: number, y: number, z: number) => {
+      const mesh = new Mesh(new SphereGeometry(size, 24, 16), new MeshBasicMaterial({ color: new Color(color).multiplyScalar(k), side: DoubleSide }))
+      mesh.position.set(x, y, z)
+      room.add(mesh)
+    }
+    ball('#05070d', 1, 90, 0, 0, 0)
+    ball('#fff2dc', 26, 5, 0, 0, 40)
+    ball('#ffe9c8', 1.6, 17, 6, 10, 46)
+    ball('#5f83bd', 0.85, 26, 0, -48, -8)
+    ball('#8f98ad', 0.35, 20, -46, 22, -14)
+    const maker = new PMREMGenerator(this.renderer)
+    this.scene.environment = maker.fromScene(room, 0.03, 0.1, 200).texture
+    this.scene.environmentIntensity = 1.15
+    maker.dispose()
+  }
+
   private addSky() {
     const sky = new Mesh(new SphereGeometry(1000, 32, 16), new ShaderMaterial({
       vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, side: BackSide, depthTest: false, depthWrite: false, uniforms: { uMap: { value: null as Texture | null } },
@@ -266,31 +293,110 @@ export class Space {
       sky.material.uniforms.uMap.value = t
       sky.visible = true
     })
-    void fetch('/data/stars.bin').then((r) => r.arrayBuffer()).then((buffer) => {
-      const view = new DataView(buffer), count = buffer.byteLength / 6
-      const at = new Float32Array(count * 3), colors = new Float32Array(count * 3), sizes = new Float32Array(count)
-      const blue = new Color('#bcd0ff'), white = new Color('#fff8ef'), orange = new Color('#ffbd85'), c = new Color()
-      for (let i = 0; i < count; i++) {
-        const ra = (view.getUint16(i * 6, true) / 65535) * Math.PI * 2, dec = (view.getInt16(i * 6 + 2, true) / 32767) * (Math.PI / 2)
-        const mag = view.getUint8(i * 6 + 4) / 25 - 2, bv = view.getInt8(i * 6 + 5) / 50
-        at.set(fromEquator(Math.cos(dec) * Math.cos(ra), Math.cos(dec) * Math.sin(ra), Math.sin(dec), 900), i * 3)
-        const bright = clamp(10 ** (-0.17 * (mag - 2.2)), 0.2, 1.4)
-        if (bv < 0.5) c.lerpColors(blue, white, clamp((bv + 0.2) / 0.7, 0, 1)); else c.lerpColors(white, orange, clamp((bv - 0.5) / 1.1, 0, 1))
-        colors.set([c.r * bright, c.g * bright, c.b * bright], i * 3)
-        sizes[i] = clamp(5.4 - mag * 0.55, 2, 6)
-      }
+    void loadStars().then((found) => {
+      if (!found || this.stopped) return
+      const { count, at, absolute, colour } = found
+      // One extra for the Sun, which is just another star from far enough away.
+      const places = new Float32Array(count * 3 + 3), colors = new Float32Array(count * 3 + 3), brightness = new Float32Array(count + 1)
+      places.set(at)
+      brightness.set(absolute)
+      brightness[count] = 4.83
+      const c = new Color()
+      for (let i = 0; i <= count; i++) { c.set(glow(i < count ? colour[i] : 0.65)); colors.set([c.r, c.g, c.b], i * 3) }
       const geometry = new BufferGeometry()
-      geometry.setAttribute('position', new BufferAttribute(at, 3))
+      geometry.setAttribute('position', new BufferAttribute(places, 3))
       geometry.setAttribute('aColor', new BufferAttribute(colors, 3))
-      geometry.setAttribute('aSize', new BufferAttribute(sizes, 1))
-      const stars = new Points(geometry, new ShaderMaterial({
-        vertexShader: STAR_VERTEX, fragmentShader: STAR_FRAGMENT, depthTest: false, depthWrite: false, blending: AdditiveBlending, uniforms: { uDpr: { value: this.dpr } },
+      geometry.setAttribute('aAbs', new BufferAttribute(brightness, 1))
+      this.starPoints = new Points(geometry, new ShaderMaterial({
+        vertexShader: STAR_VERTEX, fragmentShader: STAR_FRAGMENT, depthTest: false, depthWrite: false, blending: AdditiveBlending,
+        uniforms: { uDpr: { value: this.dpr }, uEye: { value: new Vector3() }, uLift: { value: 0 } },
       }))
-      stars.renderOrder = -9
-      stars.frustumCulled = false
-      this.scene.add(stars)
+      this.starPoints.renderOrder = -9
+      this.starPoints.frustumCulled = false
+      this.scene.add(this.starPoints)
+      this.catalogue = found
       this.dirty = true
-    }).catch(() => {})
+    })
+    this.bubble = new Mesh(new SphereGeometry(1, 128, 64), new ShaderMaterial({
+      vertexShader: BALL_VERTEX, fragmentShader: BUBBLE_FRAGMENT, transparent: true, depthWrite: false, depthTest: false, side: DoubleSide, blending: AdditiveBlending, uniforms: { uAlpha: { value: 0 } },
+    }))
+    this.bubble.frustumCulled = false
+    this.scene.add(this.bubble)
+    this.bubbleLabel.className = 'bubble-label'
+    this.labels.append(this.bubbleLabel)
+  }
+
+  // ---- Other stars ----
+
+  private catalogue: Catalogue | null = null
+  private starPoints: Points<BufferGeometry, ShaderMaterial> | null = null
+  private bubble!: Mesh<SphereGeometry, ShaderMaterial>
+  private bubbleLabel = document.createElement('span')
+  /** Named stars that currently have a label, best first. */
+  private chosen = new Map<string, number>()
+  private birthday: string | null = null
+
+  /** The star of the chosen day always keeps its name on show. */
+  setBirthday(id: string | null) { this.birthday = id; this.pickStars(); this.dirty = true }
+
+  /** Names stay few: the brightest and nearest from wherever you are. */
+  private pickStars() {
+    const c = this.catalogue
+    if (!c) return
+    const { focus } = getState()
+    const dir = this.direction(), reach = this.distance
+    const eye: Vec = [(this.anchor[0] + dir[0] * reach) / LY, (this.anchor[1] + dir[1] * reach) / LY, (this.anchor[2] + dir[2] * reach) / LY]
+    const mid: Vec = [this.anchor[0] / LY, this.anchor[1] / LY, this.anchor[2] / LY]
+    const list: [number, string][] = []
+    if (length(eye) > STAR_SCALE) for (const star of c.named) {
+      const x = c.at[star.row * 3], y = c.at[star.row * 3 + 1], z = c.at[star.row * 3 + 2]
+      const rel: Vec = [x - eye[0], y - eye[1], z - eye[2]], far = length(rel)
+      if (-(rel[0] * dir[0] + rel[1] * dir[1] + rel[2] * dir[2]) < far * 0.75) continue
+      const near = Math.hypot(x - mid[0], y - mid[1], z - mid[2]) / (reach / LY + 0.5)
+      list.push([c.absolute[star.row] + 5 * Math.log10(far / 32.6) + Math.min(near, 3) * 3.2 + (/\d{3}/.test(star.name) ? 4 : 0), star.id])
+    }
+    list.sort((a, b) => a[0] - b[0])
+    this.chosen = new Map(list.slice(0, 26).map(([, id], i) => [id, i + 1]))
+    if (this.birthday) this.chosen.set(this.birthday, 0)
+    if (c.byId.has(focus)) this.chosen.set(focus, 0)
+    if (this.flight) this.chosen.set(this.flight.to, 0)
+    for (const node of [...this.nodes.values()]) if (node.body.kind === 'distant' && !this.chosen.has(node.body.id)) this.removeNode(node.body.id)
+    for (const id of this.chosen.keys()) this.star(id)
+  }
+
+  /** Makes a star a place you can go. */
+  private star(id: string): Node | undefined {
+    const had = this.nodes.get(id), star = this.catalogue?.byId.get(id)
+    if (had || !star) return had
+    const at = starAt(this.catalogue!, star.row)
+    const node = this.addNode(starBody(this.catalogue!, star), () => at)
+    node.at = at
+    node.here = true
+    return node
+  }
+
+  private drawStars(eye: Vec) {
+    const far = length(eye) / LY
+    if (this.starPoints) {
+      const u = this.starPoints.material.uniforms
+      u.uEye.value.set(eye[0] / LY, eye[1] / LY, eye[2] / LY)
+      u.uLift.value = 5.5 * smooth(0.5, 60, this.distance / LY)
+    }
+    // Everything sent out on the chosen day has got this far by now.
+    const years = (Date.now() - this.time) / YEAR_MS, centre = sub([0, 0, 0], eye)
+    const alpha = years > 0.02 ? smooth(0.08, 0.5, far) * (0.35 + 0.65 * smooth(0.02, 0.2, Math.abs(far - years) / years)) : 0
+    this.bubble.visible = alpha > 0.01
+    this.bubble.position.set(...centre)
+    this.bubble.scale.setScalar(Math.max(1, years * LY))
+    this.bubble.material.uniforms.uAlpha.value = alpha
+    const up = new Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion), r = years * LY
+    const top = this.project([centre[0] + up.x * r, centre[1] + up.y * r, centre[2] + up.z * r])
+    const show = getState().labels && alpha > 0.3 && far > years * 1.05 && top.front && top.y > 84 && top.y < this.size[1] - 80
+    this.bubbleLabel.style.visibility = show ? 'visible' : 'hidden'
+    if (show) {
+      this.bubbleLabel.textContent = `Light from ${new Date(this.time).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })} has reached this far`
+      this.bubbleLabel.style.transform = `translate(${Math.round(top.x)}px, ${Math.round(top.y - 24)}px) translateX(-50%)`
+    }
   }
 
   private async addBelt() {
@@ -319,8 +425,11 @@ export class Space {
 
   // ---- Moving around ----
 
-  exists = (id: string) => this.nodes.get(id)?.here ?? false
-  known = (id: string) => this.nodes.get(id)?.body ?? BODY.get(id)
+  exists = (id: string) => this.nodes.get(id)?.here ?? this.catalogue?.byId.has(id) ?? false
+  known = (id: string) => this.nodes.get(id)?.body ?? BODY.get(id) ?? this.star(id)?.body
+  /** Named stars whose name contains the text, best known first. */
+  findStars(q: string) { return (this.catalogue?.named ?? []).filter((s) => s.name.toLowerCase().includes(q)).sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) || a.mag - b.mag) }
+  starInfo = (id: string) => this.catalogue?.byId.get(id)
   /** The days a craft, comet or asteroid has a recorded path for. */
   span = (id: string) => pathSpan(id)
   distanceBetween(a: string, b: string): number | null {
@@ -346,25 +455,29 @@ export class Space {
     this.touch()
   }
 
-  private smallest(body: Body) { return body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
+  private smallest(body: Body) { return body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (hasCloseUp(body.id) ? 1.035 : body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
+
+  /** Share of the view's height that no panel covers. */
+  private room() {
+    const [w, h] = this.size
+    return clamp(Math.min(h - Math.abs(this.insets.bottom), w - Math.abs(this.insets.right)) / h, 0.25, 1)
+  }
 
   private framing(body: Body): number {
-    const [w, h] = this.size
-    const high = h - Math.abs(this.insets.bottom)
-    const room = Math.min(high, w - Math.abs(this.insets.right)) / h
+    const room = this.room()
     if (body.kind === 'comet') {
       // Near the Sun a comet is all tail, so stand back far enough to see it.
       const long = tailKm(length(this.nodes.get(body.id)!.at))
-      if (long) return (long * 0.75) / HALF_TAN / clamp(room, 0.25, 1)
+      if (long) return (long * 0.75) / HALF_TAN / room
     }
     const radius = body.id === 'saturn' ? 137_000 : body.sizeM ? body.sizeM / 2000 : body.radiusKm
-    return (radius / HALF_TAN / clamp(room, 0.25, 1)) * (body.id === 'saturn' ? 1.25 : 1.45)
+    return (radius / HALF_TAN / room) * (body.id === 'saturn' ? 1.25 : 1.45)
   }
 
   flyTo(id: string, aim: Aim = {}) {
-    const node = this.nodes.get(id)
+    const node = this.nodes.get(id) ?? this.star(id)
     if (!node?.here) return
-    const w1 = clamp(aim.distance ?? this.framing(node.body), this.smallest(node.body), FARTHEST)
+    const w1 = clamp(aim.distance ?? (aim.radius ? (aim.radius / HALF_TAN / this.room()) * 1.2 : this.framing(node.body)), this.smallest(node.body), FARTHEST)
     const view = this.bestView(node, aim)
     const yaw1 = Math.atan2(view[0], view[2]), pitch1 = clamp(Math.asin(view[1]), -1.45, 1.45)
     const settle = () => { this.distance = this.goal = w1; this.yaw = yaw1; this.pitch = pitch1; this.anchor = node.at; this.flight = null }
@@ -380,7 +493,7 @@ export class Space {
     let turn = yaw1 - this.yaw
     turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI
     this.flight = {
-      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: performance.now(), duration: clamp(900 + long * 170, 1100, 4600),
+      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: performance.now(), duration: clamp(900 + long * 170, 1100, node.body.kind === 'distant' || w0 > LY / 50 ? 6500 : 4600),
       r0, r1, w0, w1, span, length: long, yaw0: this.yaw, yaw1: this.yaw + turn, pitch0: this.pitch, pitch1,
     }
   }
@@ -389,9 +502,13 @@ export class Space {
   private bestView(node: Node, aim: Aim): Vec {
     if (aim.direction) return unit(aim.direction)
     if (aim.lat !== undefined && node.axes) return unit(add(surfacePoint(node.axes, aim.lat, aim.lon!), [0, 0.12, 0]))
+    // From the far side of another star, the Sun is one of the lights behind it.
+    if (node.body.kind === 'distant') { const out = unit(node.at), left = unit(cross([0, 1, 0], out)); return unit([out[0] + left[0] * 0.37, out[1] - 0.1, out[2] + left[2] * 0.37]) }
     if (node.body.id === 'sun') return unit(add(unit(sub(this.nodes.get('earth')!.at, node.at)), [0, 0.02, 0]))
     const sun = unit([-node.at[0], -node.at[1], -node.at[2]])
     const side = unit(cross([0, 1, 0], sun))
+    // Webb keeps its back to the Sun, so its golden mirror only shows from the shaded side.
+    if (node.body.id === 'webb') { const over = cross(side, sun); return unit([0, 1, 2].map((i) => side[i] - sun[i] * 0.55 + over[i] * 0.4) as Vec) }
     if (node.body.kind === 'comet' && tailKm(length(node.at))) return unit([side[0], 0.35, side[2]])
     const lit = unit([sun[0] + side[0] * 0.75, sun[1] + 0.28, sun[2] + side[2] * 0.75])
     const host = this.host(node.body.id)
@@ -490,6 +607,7 @@ export class Space {
     this.insets.y += (this.insets.bottom - this.insets.y) * Math.min(1, dt * 0.008)
     if (Math.abs(this.insets.right - this.insets.x) + Math.abs(this.insets.bottom - this.insets.y) > 0.5) this.dirty = true
     const [w, h] = this.size
+    this.camera.far = Math.max(1e12, this.distance * 60)
     this.camera.setViewOffset(w, h, this.insets.x / 2, this.insets.y / 2, w, h)
     this.camera.lookAt(-dir[0], -dir[1], -dir[2])
     this.camera.updateMatrixWorld()
@@ -497,7 +615,44 @@ export class Space {
     this.draw(eye, now / 1000)
     this.renderer.render(this.scene, this.camera)
     this.onFrame?.(this.time, this.speed)
-    if (this.tick++ % 12 === 0) this.report()
+    if (this.tick % 8 === 0) this.pickStars()
+    if (this.tick++ % 12 === 0) { this.report(); this.lookCloser(now) }
+  }
+
+  private close: { id: string; lat: number; lon: number; span: number; source: string } | null = null
+  private closing: AbortController | null = null
+  private closeAt = 0
+  /** Near the Moon, Mars or Earth, fetches a sharp picture of the ground in view. */
+  private lookCloser(now: number) {
+    const id = getState().focus, node = this.nodes.get(id)
+    const height = node ? this.distance / node.body.radiusKm : 9
+    const near = node?.here && node.axes && hasCloseUp(id) && height < 2.3
+    if (this.close && (!near || this.close.id !== id)) {
+      this.closing?.abort()
+      this.nodes.get(this.close.id)?.globe?.closeUp?.(null)
+      this.close = null
+    }
+    const { playing, rate } = getState()
+    // While time races the ground slides away faster than pictures arrive.
+    if (!near || this.flight || this.warp || (playing && Math.abs(rate) > 60) || now - this.closeAt < 500 || Math.abs(this.goal / this.distance - 1) > 0.02) return
+    const { lat, lon } = latLon(node.axes!, this.direction())
+    const view = Math.atan(HALF_TAN * Math.hypot(1, this.size[0] / this.size[1]))
+    const reach = height * Math.sin(view)
+    const span = Math.min(180, ((reach < 1 ? Math.asin(reach) - view : Math.acos(1 / height)) * 360 * 1.3) / Math.PI)
+    const photo = getState().earthPhoto, source = id === 'earth' ? `${photo?.layer}${photo?.day}` : id
+    const c = this.close
+    if (c && c.source === source && Math.abs(Math.log(span / c.span)) < 0.45) {
+      const east = Math.abs(((lon - c.lon + 540) % 360) - 180) * Math.cos((lat * Math.PI) / 180)
+      if (Math.hypot(lat - c.lat, east) < c.span * 0.14) return
+    }
+    this.closeAt = now
+    this.closing?.abort()
+    const abort = (this.closing = new AbortController())
+    this.close = { id, lat, lon, span, source }
+    const wide = Math.min(360, span / Math.max(0.08, Math.cos((Math.min(89, Math.abs(lat) + span * 0.25) * Math.PI) / 180)))
+    loadPatch(id, lat, lon, span, wide, this.sharp ? 2560 : 1280, abort.signal).then((patch) => {
+      if (patch && !abort.signal.aborted && !this.stopped) node.globe?.closeUp?.(patch)
+    }).catch(() => { /* The whole-planet map stays, and the next move tries again. */ })
   }
 
   private direction(): Vec { const c = Math.cos(this.pitch); return [Math.sin(this.yaw) * c, Math.sin(this.pitch), Math.cos(this.yaw) * c] }
@@ -547,13 +702,18 @@ export class Space {
     const earth = this.nodes.get('earth')!.at
     const sunAt = sub([0, 0, 0], eye)
     this.light.position.set(...unit(sub([0, 0, 0], this.anchor)))
+    // Turn the reflections so their Sun is where the real one is.
+    const l = this.light.position
+    this.scene.environmentRotation.set(-Math.asin(clamp(l.y, -1, 1)), Math.atan2(l.x, l.z), 0, 'YXZ')
     const scale = this.size[1] / 2 / HALF_TAN
     const position = this.dots.geometry.getAttribute('position') as BufferAttribute, color = this.dots.geometry.getAttribute('aColor') as BufferAttribute, size = this.dots.geometry.getAttribute('aSize') as BufferAttribute
     let count = 0
+    const home = length(eye), planets = home < STAR_SCALE * LY
     const tint = new Color()
     for (const node of this.nodes.values()) {
       const { body } = node
-      if (!node.here) {
+      const distant = body.kind === 'distant'
+      if (!node.here || (!distant && !planets && body.id !== 'sun' && body.id !== focus)) {
         if (node.globe) node.globe.root.visible = false
         if (node.orbit) node.orbit.line.visible = false
         if (node.path) node.path.line.visible = false
@@ -564,7 +724,7 @@ export class Space {
       const far = length(rel)
       node.px = (body.radiusKm / far) * scale
       Object.assign(node, this.project(rel))
-      const solid = node.px > 0.6 || body.id === 'sun' || (body.kind === 'comet' && node.px > 1e-9)
+      const solid = node.px > 0.6 || (body.id === 'sun' && far < LY * 0.011) || (body.kind === 'comet' && node.px > 1e-9)
       if (solid) {
         const globe = this.globeOf(body.id)
         globe.root.visible = true
@@ -573,7 +733,7 @@ export class Space {
       } else if (node.globe) node.globe.root.visible = false
       const parent = body.parent ? this.nodes.get(body.parent)! : null
       const apart = parent ? Math.hypot(node.x - parent.x, node.y - parent.y) : Infinity
-      if (node.px < 2.2 && body.id !== 'sun' && node.front && (apart > 5 || focus === body.id) && count < 120) {
+      if (node.px < 2.2 && body.id !== 'sun' && (distant ? far < LY * 0.011 : planets) && node.front && (apart > 5 || focus === body.id) && count < 120) {
         const big = body.kind === 'planet'
         // Pulled slightly towards the eye so a planet's own surface doesn't hide it.
         position.setXYZ(count, rel[0], rel[1], rel[2])
@@ -586,7 +746,7 @@ export class Space {
         const lap = parent ? length(sub(node.at, parent.at)) : length(node.at)
         const near = smooth(body.radiusKm * 8, body.radiusKm * 60, far)
         const outer = parent ? 1 - smooth(lap * 40, lap * 130, length(parent.rel)) : 1
-        node.orbit.update(this.time, parent ? parent.rel : sunAt, orbits ? near * outer * (parent ? 0.75 : 1) : 0)
+        node.orbit.update(this.time, parent ? parent.rel : sunAt, orbits ? near * outer * (1 - smooth(4e10, 2.2e11, home)) * (parent ? 0.75 : 1) : 0)
       }
       if (node.path && parent) node.path.update(this.time, parent.rel, orbits || focus === body.id ? smooth(0.05, 3, far) * (focus === body.id ? 1 : 0.55) * (1 - smooth(3e7, 9e7, length(parent.rel))) : 0)
     }
@@ -597,9 +757,10 @@ export class Space {
       const u = this.belt.material.uniforms
       u.uDays.value = (this.time - J2000) / DAY_MS
       u.uSunAt.value.set(...sunAt)
-      u.uAlpha.value = 0.75 * smooth(3e7, 3e8, this.distance)
+      u.uAlpha.value = 0.75 * smooth(3e7, 3e8, this.distance) * (1 - smooth(3e10, 1.5e11, home))
       this.belt.visible = u.uAlpha.value > 0.01
     }
+    this.drawStars(eye)
     this.placeLabels(focus)
     this.placePins()
   }
@@ -644,8 +805,8 @@ export class Space {
     const on = getState().labels
     const [w, h] = this.size
     this.taken = []
-    const order = [...this.nodes.values()].filter((n) => n.here && n.front).sort((a, b) =>
-      Number(b.body.id === focus) - Number(a.body.id === focus) || RANK[a.body.kind] - RANK[b.body.kind] || b.body.radiusKm - a.body.radiusKm)
+    const order = [...this.nodes.values()].filter((n) => n.here && n.front && (n.body.kind === 'distant' ? this.chosen.has(n.body.id) : n.body.id === 'sun' || n.body.id === focus || length(n.rel) < STAR_SCALE * LY)).sort((a, b) =>
+      Number(b.body.id === focus) - Number(a.body.id === focus) || RANK[a.body.kind] - RANK[b.body.kind] || (this.chosen.get(a.body.id) ?? 99) - (this.chosen.get(b.body.id) ?? 99) || b.body.radiusKm - a.body.radiusKm)
     // Anything large enough hides the names behind it.
     const walls = order.filter((n) => n.here && !n.body.sizeM && n.body.radiusKm / length(n.rel) > 0.015)
     const covered = (node: Node) => {
@@ -671,9 +832,9 @@ export class Space {
         else this.taken.push(box)
       }
       this.move(node, node.label, show, x, y)
-      node.label.classList.toggle('on', body.id === focus)
+      node.label.classList.toggle('on', body.id === focus || body.id === this.birthday)
     }
-    for (const node of this.nodes.values()) if (!node.here || !node.front) this.move(node, node.label, false, 0, 0)
+    for (const node of this.nodes.values()) if (!order.includes(node)) this.move(node, node.label, false, 0, 0)
   }
   private move(node: { shown: boolean }, el: HTMLElement, show: boolean, x: number, y: number) {
     if (show) el.style.transform = `translate(${x}px, ${y}px)`
@@ -699,12 +860,21 @@ export class Space {
     }
   }
 
+  /** The four named stars closest to this one, and always the way home. */
+  private neighbours(node: Node): string[] {
+    const c = this.catalogue!, [x, y, z] = node.at.map((v) => v / LY)
+    const near = c.named.filter((s) => s.id !== node.body.id)
+      .map((s) => [s.id, Math.hypot(c.at[s.row * 3] - x, c.at[s.row * 3 + 1] - y, c.at[s.row * 3 + 2] - z)] as const)
+      .sort((a, b) => a[1] - b[1]).slice(0, 4).map(([id]) => id)
+    return [...near, 'sun']
+  }
+
   private report() {
     const { focus, playing, rate } = getState()
     const day = new Date(this.time).toISOString().slice(0, 10)
     const target = this.nodes.get(focus)
-    const nearby = target ? [...this.nodes.values()]
-      .filter((n) => n.here && n !== target && n.body.kind !== 'flyby' && n.body.kind !== 'satellite')
+    const nearby = target?.body.kind === 'distant' ? this.neighbours(target) : target ? [...this.nodes.values()]
+      .filter((n) => n.here && n !== target && n.body.kind !== 'distant' && n.body.kind !== 'flyby' && n.body.kind !== 'satellite')
       .map((n) => ({ id: n.body.id, km: length(sub(n.at, target.at)) }))
       // Out past the planets nothing is close by.
       .filter((n) => focus === 'sun' || n.km < length(target.at) * 0.55)
@@ -791,7 +961,7 @@ export class Space {
       }
       // Close to the ground a drag should move the surface under the finger, not spin the globe.
       const node = this.nodes.get(getState().focus)
-      const pace = (node && !node.body.sizeM ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.06, 1) : 1) * 0.0052
+      const pace = (node && !node.body.sizeM ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.02, 1) : 1) * 0.0052
       const dx = -(now[0] - old[0]) * pace, dy = (now[1] - old[1]) * pace
       this.yaw += dx
       this.pitch = clamp(this.pitch + dy, -1.5, 1.5)

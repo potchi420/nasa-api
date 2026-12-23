@@ -1,12 +1,14 @@
 import {
-  AdditiveBlending, BackSide, Box3, BoxGeometry, type BufferGeometry, CylinderGeometry, CanvasTexture, Color, DataTexture, DoubleSide, Group, LinearFilter, Matrix4, Mesh, MeshStandardMaterial, Object3D,
-  PlaneGeometry, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Texture, TextureLoader, Vector3,
+  AdditiveBlending, BackSide, Box3, BoxGeometry, type BufferGeometry, CylinderGeometry, CanvasTexture, Color, DataTexture, DoubleSide, Group, LinearFilter, Matrix3, Matrix4, Mesh, MeshStandardMaterial, Object3D,
+  PlaneGeometry, Quaternion, RepeatWrapping, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Texture, TextureLoader, Vector3, Vector4,
 } from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { Body } from './bodies'
+import type { Patch } from './closeup'
 import { type Axes, AU, cross, dot, length, unit, type Vec } from './ephemeris'
-import { AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
+import { getState } from './store'
+import { FAR_SUN_FRAGMENT, AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
 
 export interface Moment {
   /** Position relative to the camera, km. */
@@ -19,14 +21,17 @@ export interface Moment {
   toEarth: Vec
   sunKm: number
 }
-export interface Globe { root: Object3D; update(m: Moment): void }
+export interface Globe { root: Object3D; update(m: Moment): void; closeUp?(patch: Patch | null): void }
 
 const BALL = new SphereGeometry(1, 96, 64)
 const FINE_BALL = new SphereGeometry(1, 192, 128)
+const TERRAIN_BALL = new SphereGeometry(1, 384, 192)
 const loader = new TextureLoader()
 let anisotropy = 4
 let wake = () => {}
-export const prepare = (max: number, onLoad: () => void) => { anisotropy = Math.min(8, max); wake = onLoad }
+/** Phones and computers with little memory keep the smaller maps. */
+let sharp = true
+export const prepare = (max: number, isSharp: boolean, onLoad: () => void) => { anisotropy = Math.min(8, max); sharp = isSharp; wake = onLoad }
 
 const blank = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1)
 blank.needsUpdate = true
@@ -38,6 +43,24 @@ function dress(texture: Texture) {
   return texture
 }
 export const loadMap = (url: string, done: (t: Texture) => void) => void loader.load(url, (t) => { done(dress(t)); wake() })
+/** Maps of numbers rather than colours, shrunk for weaker devices. */
+function loadData(url: string, done: (t: Texture) => void) {
+  loader.load(url, (loaded) => {
+    let t: Texture = loaded
+    if (!sharp && loaded.image.width > 2048) {
+      const canvas = document.createElement('canvas')
+      canvas.width = 2048
+      canvas.height = 1024
+      canvas.getContext('2d')!.drawImage(loaded.image, 0, 0, 2048, 1024)
+      t = new CanvasTexture(canvas)
+    }
+    t.wrapS = RepeatWrapping
+    t.anisotropy = anisotropy
+    t.needsUpdate = true
+    done(t)
+    wake()
+  })
+}
 export const textureOf = (image: HTMLImageElement) => dress(new Texture(image))
 
 const basis = new Matrix4()
@@ -47,40 +70,107 @@ function turn(object: Object3D, axes: Axes) {
   object.quaternion.setFromRotationMatrix(basis)
 }
 const FLATTENING: Record<string, number> = { jupiter: 0.935, saturn: 0.902, uranus: 0.977, neptune: 0.983 }
+/** Larger maps, fetched when the planet fills enough of the view to show them. */
+const SHARPER = new Set(['moon', 'mars', 'jupiter'])
+/** Lowest point and height range in km, from the laser altimeters of LRO and Mars Global Surveyor. */
+const TERRAIN: Record<string, [number, number]> = { moon: [-8.813, 19.453], mars: [-8.247, 29.396] }
+const FLOW: Record<string, number> = { jupiter: 0.55, saturn: 1, neptune: 0.5 }
+/** Colour of the air at the edge of the disc by day, and at dusk. */
+const SHELL: Record<string, [string, string, number]> = {
+  venus: ['#6b5a34', '#7a4a20', 1.02], mars: ['#6a4530', '#35506e', 1.018], titan: ['#7a4d1c', '#3a3a70', 1.06], jupiter: ['#30281f', '#2a1c14', 1.008],
+  saturn: ['#332b1c', '#2a2014', 1.008], uranus: ['#2f6a70', '#1f3a50', 1.015], neptune: ['#23479a', '#1a2a60', 1.015],
+}
+
+function closeUps(uniforms: { uPatch: { value: Texture }; uPatchBox: { value: Vector4 }; uPatchMix: { value: number } }) {
+  return (patch: Patch | null) => {
+    const old = uniforms.uPatch.value
+    if (patch) {
+      const t = dress(new Texture(patch.image))
+      uniforms.uPatch.value = t
+      uniforms.uPatchBox.value.set(...patch.box)
+    } else uniforms.uPatch.value = blank
+    uniforms.uPatchMix.value = patch ? 1 : 0
+    if (old !== blank) old.dispose()
+    wake()
+  }
+}
+const noPatch = () => ({ uPatch: { value: blank as Texture }, uPatchBox: { value: new Vector4(0, 0, 1, 1) }, uPatchMix: { value: 0 } })
+
+function airShell(radiusKm: number, sun: { value: Vector3 }, day: Color, dusk: Color, size: number) {
+  const air = new Mesh(FINE_BALL, new ShaderMaterial({
+    vertexShader: BALL_VERTEX, fragmentShader: AIR_FRAGMENT, side: BackSide, transparent: true, depthWrite: false, blending: AdditiveBlending,
+    uniforms: { uSun: sun, uTint: { value: day }, uDusk: { value: dusk } },
+  }))
+  air.scale.setScalar(radiusKm * size)
+  return air
+}
+
 const AIR: Record<string, number> = { venus: 1.4, mars: 0.5, jupiter: 0.8, saturn: 0.8, uranus: 1.2, neptune: 1.2, titan: 1.6, pluto: 0.2 }
 
 function plain(body: Body): Globe {
+  const terrain = TERRAIN[body.id]
   const uniforms = {
     uMap: { value: blank as Texture }, uHasMap: { value: 0 }, uAir: { value: AIR[body.id] ?? 0 }, uRing: { value: body.id === 'saturn' ? 1 : 0 },
-    uRough: { value: body.texture || body.id === 'uranus' ? 0 : 0.9 }, uColor: { value: new Color(body.color) },
-    uSun: { value: new Vector3() }, uNorth: { value: new Vector3(0, 1, 0) }, uCenter: { value: new Vector3() },
+    uRough: { value: body.texture || body.id === 'uranus' ? 0 : 0.9 }, uColor: { value: new Color(body.color) }, uFlow: { value: FLOW[body.id] ?? 0 }, uTime: { value: 0 },
+    uSun: { value: new Vector3() }, uNorth: { value: new Vector3(0, 1, 0) }, uCenter: { value: new Vector3() }, uRings: { value: blank as Texture },
+    uSlope: { value: blank as Texture }, uHeight: { value: blank as Texture }, uHasSlope: { value: 0 }, uLift: { value: new Vector3(0, 0, body.radiusKm) },
+    uSunL: { value: new Vector3() }, uTurn: { value: new Matrix3() }, ...noPatch(),
   }
-  const ball = new Mesh(BALL, new ShaderMaterial({ vertexShader: BALL_VERTEX, fragmentShader: BODY_FRAGMENT, uniforms }))
-  const lumpy = !body.texture && body.radiusKm < 100
   const r = body.radiusKm
+  const ball = new Mesh(terrain ? TERRAIN_BALL : r > 1000 ? FINE_BALL : BALL, new ShaderMaterial({ vertexShader: BALL_VERTEX, fragmentShader: BODY_FRAGMENT, uniforms, defines: terrain ? { TERRAIN: 1 } : {} }))
+  const lumpy = !body.texture && body.radiusKm < 100
   ball.scale.set(lumpy ? r * 1.25 : r, r * (FLATTENING[body.id] ?? 1), lumpy ? r * 0.9 : r)
   const root = new Group()
   root.add(ball)
+  const shell = SHELL[body.id]
+  if (shell) {
+    const air = airShell(r, uniforms.uSun, new Color(shell[0]), new Color(shell[1]), shell[2])
+    air.scale.y *= FLATTENING[body.id] ?? 1
+    root.add(air)
+  }
   if (body.id === 'saturn') {
-    const ring = new Mesh(new RingGeometry(74_500, 137_000, 256, 1), new ShaderMaterial({
+    const ring = new Mesh(new RingGeometry(74_300, 142_000, 360, 1), new ShaderMaterial({
       vertexShader: BALL_VERTEX, fragmentShader: RING_FRAGMENT, side: DoubleSide, transparent: true, depthWrite: false,
-      uniforms: { uSun: uniforms.uSun, uCenter: uniforms.uCenter, uNorth: uniforms.uNorth, uRadius: { value: r } },
+      uniforms: { uSun: uniforms.uSun, uCenter: uniforms.uCenter, uNorth: uniforms.uNorth, uRadius: { value: r }, uRings: uniforms.uRings },
     }))
     ring.rotation.x = -Math.PI / 2
     root.add(ring)
   }
-  let asked = false
+  const wear = (t: Texture) => {
+    t.wrapS = RepeatWrapping
+    if (uniforms.uMap.value !== blank) uniforms.uMap.value.dispose()
+    uniforms.uMap.value = t
+    uniforms.uHasMap.value = 1
+  }
+  let asked = false, sharper = false, raised = false
   return {
     root,
+    closeUp: closeUps(uniforms),
     update({ rel, sun, axes, px, seconds }) {
       if (body.texture && !asked && px > 3) {
         asked = true
-        loadMap(`/textures/${body.texture}.jpg`, (t) => { uniforms.uMap.value = t; uniforms.uHasMap.value = 1 })
+        loadMap(`/textures/${body.texture}.jpg`, (t) => { if (!sharper || !uniforms.uHasMap.value) wear(t) })
+        if (body.id === 'saturn') loadMap('/textures/saturn-rings.webp', (t) => { uniforms.uRings.value = t })
+      }
+      if (asked && sharp && !sharper && px > 220 && SHARPER.has(body.id)) {
+        sharper = true
+        loadMap(`/textures/${body.texture}-hi.jpg`, wear)
+      }
+      if (terrain && !raised && px > 60) {
+        raised = true
+        loadData(`/textures/${body.id}-slope.webp`, (t) => { uniforms.uSlope.value = t; uniforms.uHasSlope.value = 1 })
+        loadData(`/textures/${body.id}-height.webp`, (t) => { t.generateMipmaps = false; t.minFilter = LinearFilter; uniforms.uHeight.value = t; uniforms.uLift.value.set(terrain[0], terrain[1], r) })
       }
       root.position.set(...rel)
+      uniforms.uTime.value = seconds % 9000
       uniforms.uSun.value.set(...sun)
       uniforms.uCenter.value.set(...rel)
-      if (axes) { turn(root, axes); uniforms.uNorth.value.set(...axes.north) } else root.rotation.y = seconds * 0.0004
+      if (axes) {
+        turn(root, axes)
+        uniforms.uTurn.value.setFromMatrix4(basis)
+        uniforms.uNorth.value.set(...axes.north)
+        uniforms.uSunL.value.set(dot(sun, axes.prime), dot(sun, axes.north), -dot(sun, axes.east))
+      } else root.rotation.y = seconds * 0.0004
     },
   }
 }
@@ -90,19 +180,17 @@ export interface EarthGlobe extends Globe { photo(image: HTMLImageElement | null
 function earth(body: Body): EarthGlobe {
   const uniforms = {
     uBase: { value: blank as Texture }, uDay: { value: blank as Texture }, uNight: { value: blank as Texture }, uOver: { value: blank as Texture },
-    uMix: { value: 0 }, uOverMix: { value: 0 }, uSun: { value: new Vector3() },
+    uMix: { value: 0 }, uOverMix: { value: 0 }, uSun: { value: new Vector3() }, uSunL: { value: new Vector3() },
+    uClouds: { value: blank as Texture }, uCloudMix: { value: 0 }, uTime: { value: 0 }, ...noPatch(),
   }
   const root = new Group()
   const ball = new Mesh(FINE_BALL, new ShaderMaterial({ vertexShader: BALL_VERTEX, fragmentShader: EARTH_FRAGMENT, uniforms }))
   ball.scale.setScalar(body.radiusKm)
-  const air = new Mesh(BALL, new ShaderMaterial({
-    vertexShader: BALL_VERTEX, fragmentShader: AIR_FRAGMENT, side: BackSide, transparent: true, depthWrite: false, blending: AdditiveBlending,
-    uniforms: { uSun: uniforms.uSun, uTint: { value: new Color(0.25, 0.52, 1) } },
-  }))
-  air.scale.setScalar(body.radiusKm * 1.03)
+  const air = airShell(body.radiusKm, uniforms.uSun, new Color(0.25, 0.52, 1), new Color(0.85, 0.38, 0.16), 1.03)
   root.add(ball, air)
   loadMap('/textures/earth-base.jpg', (t) => { uniforms.uBase.value = t })
-  loadMap('/textures/earth-night.jpg', (t) => { uniforms.uNight.value = t })
+  loadMap(`/textures/earth-night${sharp ? '-hi' : ''}.jpg`, (t) => { uniforms.uNight.value = t })
+  let photo = false, clouds = false
   const swap = (slot: { value: Texture }, amount: { value: number }, image: HTMLImageElement | null) => {
     if (slot.value !== blank) slot.value.dispose()
     slot.value = image ? textureOf(image) : blank
@@ -111,12 +199,20 @@ function earth(body: Body): EarthGlobe {
   }
   return {
     root,
-    photo: (image) => swap(uniforms.uDay, uniforms.uMix, image),
+    photo(image) { photo = image !== null; swap(uniforms.uDay, uniforms.uMix, image) },
+    closeUp: closeUps(uniforms),
     overlay: (image) => swap(uniforms.uOver, uniforms.uOverMix, image),
-    update({ rel, sun, axes }) {
+    update({ rel, sun, axes, seconds }) {
       root.position.set(...rel)
       uniforms.uSun.value.set(...sun)
-      if (axes) turn(root, axes)
+      uniforms.uTime.value = seconds
+      const borrow = !photo && getState().borrowClouds
+      if (borrow && !clouds) {
+        clouds = true
+        loadData('/textures/earth-clouds.jpg', (t) => { uniforms.uClouds.value = t })
+      }
+      uniforms.uCloudMix.value = borrow && uniforms.uClouds.value !== blank ? 1 : 0
+      if (axes) { turn(root, axes); uniforms.uSunL.value.set(dot(sun, axes.prime), dot(sun, axes.north), -dot(sun, axes.east)) }
     },
   }
 }
@@ -224,6 +320,74 @@ function sputnik(): Group {
   return group
 }
 
+let crinkle: CanvasTexture | null = null
+/** Bumps of the crumpled foil that keeps spacecraft warm, as a normal map. */
+function crumple(): CanvasTexture {
+  if (crinkle) return crinkle
+  const n = 256, high = new Float32Array(n * n)
+  const at = (x: number, y: number) => high[((y + n) % n) * n + ((x + n) % n)]
+  // Random creases: the distance to the nearest of a few scattered points, repeating at the edges.
+  const dots = Array.from({ length: 90 }, (_, i) => [((i * 97.13) % 1000) / 1000 * n, ((i * 61.77 + i * i * 3.1) % 1000) / 1000 * n, ((i * 37) % 10) / 10])
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let best = 1e9, second = 1e9
+    for (const [px, py, lift] of dots) {
+      const dx = Math.abs(x - px), dy = Math.abs(y - py), d = Math.hypot(Math.min(dx, n - dx), Math.min(dy, n - dy)) + lift * 6
+      if (d < best) { second = best; best = d } else if (d < second) second = d
+    }
+    high[y * n + x] = Math.min(second - best, 14) / 14 + best / 30
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = n
+  const ctx = canvas.getContext('2d')!, image = ctx.createImageData(n, n)
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const i = (y * n + x) * 4
+    image.data.set([128 + (at(x - 1, y) - at(x + 1, y)) * 150, 128 + (at(x, y - 1) - at(x, y + 1)) * 150, 235, 255], i)
+  }
+  ctx.putImageData(image, 0, 0)
+  crinkle = new CanvasTexture(canvas)
+  crinkle.wrapS = crinkle.wrapT = RepeatWrapping
+  return crinkle
+}
+
+/** Gives NASA's models the metal and foil that the files only hint at with a colour. */
+function finish(material: MeshStandardMaterial, hasUv: boolean) {
+  const { r, g, b } = material.color, high = Math.max(r, g, b), low = Math.min(r, g, b)
+  const golden = !material.map && r > g && g > b && high > 0.12 && (high - low) / high > 0.45 && g / r > 0.4
+  // Webb's file paints its sunshield nearly black. The real one is bright, faintly pink silver.
+  if (/silver_mli|pinkmli/i.test(material.name) && high < 0.3) material.color.multiplyScalar(0.62 / high)
+  if (/mirror/i.test(material.name)) {
+    material.metalness = 1
+    material.roughness = 0.2
+    if (golden) {
+      material.color.set('#ffc65c')
+      // It sits in permanent shade, so a little light of its own lets you see it.
+      material.emissive.set('#6e4a10')
+      material.emissiveIntensity = 0.55
+    }
+  } else if (/foil|gold|mli|kapton|blanket|bronze/i.test(material.name) || golden) {
+    material.metalness = 0.92
+    material.roughness = 0.34
+    if (hasUv && !material.normalMap) {
+      material.normalMap = crumple()
+      material.normalScale.set(0.7, 0.7)
+    }
+  } else if (/silver|chrome|crome|metal|alumin/i.test(material.name) && !material.metalnessMap) {
+    material.metalness = 0.85
+    material.roughness = 0.36
+  } else if (/solar|panel|cell|array/i.test(material.name)) {
+    material.metalness = 0.55
+    material.roughness = 0.28
+  } else {
+    material.metalness = Math.min(material.metalness, 0.85)
+    material.roughness = Math.min(0.85, Math.max(material.roughness, 0.28))
+  }
+  // Cut-out parts, not see-through ones: sorting hundreds of those would let the far side shine through.
+  if (material.transparent && material.map) { material.transparent = false; material.depthWrite = true; material.alphaTest = 0.4 }
+  if (material.map) material.map.anisotropy = anisotropy
+  material.needsUpdate = true
+}
+
+const WEBB_TURN = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 0.6)
 function model(body: Body): Globe {
   const root = new Group()
   let asked = false
@@ -237,24 +401,27 @@ function model(body: Body): Globe {
     holder.scale.setScalar(k)
     root.add(holder)
     object.traverse((o) => {
-      const material = (o as Mesh).material as MeshStandardMaterial | undefined
-      if (!material?.isMeshStandardMaterial) return
-      // There is nothing for bare metal to reflect out here, so it would turn black.
-      material.metalness = Math.min(material.metalness, 0.25)
-      material.roughness = Math.max(material.roughness, 0.45)
+      const mesh = o as Mesh
+      for (const material of [mesh.material].flat() as MeshStandardMaterial[]) if (material?.isMeshStandardMaterial) finish(material, Boolean(mesh.geometry.attributes.uv))
     })
     wake()
   }
   return {
     root,
-    update({ rel, px, seconds }) {
+    update({ rel, sun, px, seconds }) {
       if (!asked && px > 2) {
         asked = true
-        if (body.model) gltf.load(`/models/${body.model}.glb`, (g) => place(g.scene), undefined, () => place(standIn(body.id !== 'new-horizons')))
+        const file = body.model === 'iss' && sharp ? 'iss-hi' : body.model
+        if (file) gltf.load(`/models/${file}.glb`, (g) => place(g.scene), undefined, () => place(standIn(body.id !== 'new-horizons')))
         else place(body.id === 'sputnik1' ? sputnik() : standIn(body.id !== 'new-horizons'))
       }
       root.position.set(...rel)
-      root.rotation.set(0.35, seconds * 0.05, 0)
+      if (body.id === 'webb') {
+        // The sunshield always faces the Sun, and the telescope behind it looks out sideways.
+        const back: Vec = [-sun[0], -sun[1], -sun[2]], side = unit(cross([0, 1, 0], sun))
+        basis.makeBasis(v3(side), v3(back), v3(cross(side, back)))
+        root.quaternion.setFromRotationMatrix(basis).multiply(WEBB_TURN)
+      } else root.rotation.set(0.35, seconds * 0.05, 0)
     },
   }
 }
@@ -292,7 +459,29 @@ function comet(body: Body): Globe {
   }
 }
 
+/** Another star: a boiling ball in its own colour, with a glare that shrinks as you arrive. */
+function farSun(body: Body): Globe {
+  const tint = new Color(body.color)
+  // Giants boil in a few huge cells, small stars in many little ones.
+  const uniforms = { uTime: { value: 0 }, uTint: { value: tint }, uGrain: { value: body.radiusKm > 7e6 ? 2.2 : 6 } }
+  const root = new Group(), ball = new Mesh(FINE_BALL, new ShaderMaterial({ vertexShader: BALL_VERTEX, fragmentShader: FAR_SUN_FRAGMENT, uniforms }))
+  ball.scale.setScalar(body.radiusKm)
+  const shine = glare()
+  shine.material.color = tint
+  root.add(ball, shine)
+  return {
+    root,
+    update({ rel, px, seconds }) {
+      root.position.set(...rel)
+      uniforms.uTime.value = seconds % 5000
+      shine.scale.setScalar(Math.max(body.radiusKm * 5, length(rel) * 0.07))
+      shine.material.opacity = Math.max(0, 1 - px / 90)
+    },
+  }
+}
+
 export function makeGlobe(body: Body): Globe {
+  if (body.kind === 'distant') return farSun(body)
   if (body.id === 'sun') return sun(body)
   if (body.id === 'earth') return earth(body)
   if (body.kind === 'comet') return comet(body)

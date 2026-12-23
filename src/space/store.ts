@@ -29,7 +29,10 @@ export interface SpaceState {
   orbits: boolean
   pin: Pin | null
   nearby: string[]
-  earthPhoto: string | null
+  /** No satellite photo exists for this day, so the globe wears another day's clouds. */
+  borrowClouds: boolean
+  /** The satellite picture on the globe: which NASA layer and which day. */
+  earthPhoto: { layer: string; day: string } | null
 }
 
 export const RATES = [
@@ -41,7 +44,7 @@ export const LAST_TIME = Date.UTC(2034, 11, 31, 12)
 
 let state: SpaceState = {
   day: today(), focus: 'earth', distance: 0, playing: true, rate: 1, ready: false, failed: false, overlay: 'none', sunView: 'gold',
-  labels: true, orbits: true, pin: null, nearby: [], earthPhoto: null,
+  labels: true, orbits: true, pin: null, nearby: [], earthPhoto: null, borrowClouds: false,
 }
 const listeners = new Set<() => void>()
 

@@ -6,7 +6,7 @@ import { overlayFor } from '../src/day/images'
 import { BODY } from '../src/space/bodies'
 import { isRealDay } from '../shared/dates'
 
-const none = { flights: [], spacewalks: [], planets: [] }
+const none = { flights: [], spacewalks: [], planets: [], stars: [] }
 const asteroid = { name: '2000 AA', diameterMinM: 10, diameterMaxM: 20, missKm: 100_000, missLunar: 0.3, speedKms: 9, hazardous: false, time: Date.parse('1998-07-14T04:00:00Z'), orbit: null }
 
 describe('moments', () => {
@@ -28,7 +28,7 @@ describe('moments', () => {
     expect(buildMoments('1998-07-14', data, none, '2026-12-22').some((m) => m.id === 'fireball')).toBe(false)
   })
   it('says who was up there and finds the star for an age', () => {
-    const extra = { flights: [{ t: 'STS-1', d: '1981-04-12', e: '1981-04-14', c: ['John Young', 'Robert Crippen'] }], spacewalks: [], planets: [{ t: 'X b', star: 'X', ly: 45.6, d: '2001', r: null, p: null }] }
+    const extra = { flights: [{ t: 'STS-1', d: '1981-04-12', e: '1981-04-14', c: ['John Young', 'Robert Crippen'] }], spacewalks: [], planets: [], stars: [{ id: 'star-x', name: 'X', mag: 4, ly: 45.6, err: 0.1, by: 'Gaia' as const, row: 0 }] }
     const list = buildMoments('1981-04-13', LOADING, extra, '2026-12-22')
     expect(list.find((m) => m.id === 'crew')?.title).toBe('At least 2 people were in space')
     expect(list.find((m) => m.id === 'star')?.title).toContain('X')

@@ -6,6 +6,7 @@ import { ready, type DayData } from '../day/data'
 import { libraryPage, overlayFor, overlayNames, OVERLAYS, searchLibrary, SUN_VIEWS, type LibraryItem } from '../day/images'
 import { MILESTONES } from '../day/milestones'
 import { BODY } from '../space/bodies'
+import { LY, type Star } from '../space/stars'
 import { AU } from '../space/ephemeris'
 import type { Space } from '../space/engine'
 import { isPast, setState, useSpace } from '../space/store'
@@ -16,7 +17,8 @@ export function distanceText(km: number): string {
   if (km < 1) return `${round(km * 1000)} m`
   if (km < 1e6) return `${round(km)} km`
   if (km < 1e9) return `${round(km / 1e6, 1)} million km`
-  return `${round(km / 1e9, 2)} billion km`
+  if (km < 1e11) return `${round(km / 1e9, 2)} billion km`
+  return `${round(km / LY, km < 20 * LY ? 2 : 1)} light-years`
 }
 export function lightText(km: number): string {
   const s = km / 299_792.458
@@ -87,7 +89,7 @@ function EarthPart({ day, data, earthPhoto, overlayState }: Props) {
       <p className="mt-3 text-dust">
         {earthPhoto.status === 'loading' ? 'Loading the satellite picture of this day…'
           : earthPhoto.status === 'ready' ? `These are the real clouds and land of ${formatDay(earthPhoto.data.day)}, photographed by the ${earthPhoto.data.satellite} satellite.`
-          : day < '2000-02-24' ? 'Daily satellite pictures start in February 2000, so this is a cloudless map.' : 'There is no complete satellite picture for this day yet, so this is a cloudless map.'}
+          : day < '2000-02-24' ? 'Daily satellite pictures start in February 2000, so these are borrowed clouds, from 20 March 2020.' : 'There is no complete satellite picture for this day yet, so these are borrowed clouds, from 20 March 2020.'}
       </p>
       <label className="mt-5 block font-semibold">Lay over the globe
         <select className="pick mt-1 block w-full font-normal" value={overlay} onChange={(e) => setState({ overlay: e.target.value })}>
@@ -146,6 +148,19 @@ function SunPart({ day, data, sunPhoto }: Props) {
   )
 }
 
+/** Looking far away is looking back in time. */
+function StarPart({ star, onDay }: { star: Star; onDay: (day: string) => void }) {
+  const left = new Date(Date.now() - star.ly * 31_557_600_000), day = left.toISOString().slice(0, 10)
+  const month = left.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  return (
+    <div className="mt-6">
+      <p>{day >= '1900-01-01' && star.err < 3 ? `The light reaching Earth from it now set out around ${star.err < 0.25 ? month : left.getUTCFullYear()}.` : `The light reaching Earth from it now set out about ${round(star.ly)} years ago.`}</p>
+      {day >= '1900-01-01' && star.err < 3 && <button type="button" className="quiet mt-2" onClick={() => onDay(day)}>See that day on Earth</button>}
+      {star.err >= 0.05 && <p className="mt-3 text-sm text-dust">The distance could be off by about {round(star.err, star.err < 1 ? 2 : 0)} light-years.</p>}
+    </div>
+  )
+}
+
 export default function ObjectPanel(props: Props) {
   const { space, id, day, data, onSelect, onDay } = props
   const pin = useSpace((s) => s.pin)
@@ -158,6 +173,7 @@ export default function ObjectPanel(props: Props) {
   const here = space?.exists(id)
   const fromEarth = id === 'earth' ? null : space?.distanceBetween(id, 'earth')
   const fromSun = id === 'sun' ? null : space?.distanceBetween(id, 'sun')
+  const star = space?.starInfo(id)
   const history = MILESTONES.filter((m) => m.focus === id && m.day !== day)
 
   return (
@@ -175,9 +191,10 @@ export default function ObjectPanel(props: Props) {
       <dl className="facts mt-5">
         {body.facts?.map(([name, value]) => <div key={name} className="contents"><dt>{name}</dt><dd>{value}</dd></div>)}
         {body.launched && <><dt>Launched</dt><dd>{formatDay(body.launched)}</dd></>}
-        {here && fromEarth != null && fromEarth > 0 && <><dt>{body.kind === 'satellite' ? 'Above the ground' : 'From Earth'}</dt><dd>{distanceText(body.kind === 'satellite' ? fromEarth - 6371 : fromEarth)}{fromEarth > 1e6 && <span className="block text-sm text-dust">{lightText(fromEarth)} at the speed of light</span>}</dd></>}
-        {here && fromSun != null && fromSun > 1e7 && <><dt>From the Sun</dt><dd>{fromSun < 1.5 * AU ? distanceText(fromSun) : `${round(fromSun / AU, fromSun > 5 * AU ? 1 : 2)} times Earth's distance`}</dd></>}
+        {here && fromEarth != null && fromEarth > 0 && <><dt>{body.kind === 'satellite' ? 'Above the ground' : 'From Earth'}</dt><dd>{distanceText(body.kind === 'satellite' ? fromEarth - 6371 : fromEarth)}{fromEarth > 1e6 && fromEarth < 1e11 && <span className="block text-sm text-dust">{lightText(fromEarth)} at the speed of light</span>}</dd></>}
+        {here && fromSun != null && fromSun > 1e7 && fromSun < 1e11 && <><dt>From the Sun</dt><dd>{fromSun < 1.5 * AU ? distanceText(fromSun) : `${round(fromSun / AU, fromSun > 5 * AU ? 1 : 2)} times Earth's distance`}</dd></>}
       </dl>
+      {star && <StarPart star={star} onDay={onDay} />}
       {id === 'earth' && <EarthPart {...props} />}
       {id === 'sun' && <SunPart {...props} />}
       {id === 'mars' && (

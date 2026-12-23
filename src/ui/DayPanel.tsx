@@ -3,7 +3,7 @@ import type { Moment } from '../day/moments'
 import { isPast } from '../space/store'
 import Photo from './Photo'
 
-export default function DayPanel({ day, moments, data, onShow, onTour }: { day: string; moments: Moment[]; data: DayData; onShow: (m: Moment) => void; onTour: () => void }) {
+export default function DayPanel({ day, moments, data, onShow, onSelect, onTour }: { day: string; moments: Moment[]; data: DayData; onShow: (m: Moment) => void; onSelect: (id: string) => void; onTour: () => void }) {
   const waiting = Object.values(data).filter((s) => s.status === 'loading').length
   const failed = Object.values(data).filter((s) => s.status === 'failed').length
   const [lead, ...rest] = moments
@@ -29,6 +29,7 @@ export default function DayPanel({ day, moments, data, onShow, onTour }: { day: 
                 <span className="block font-semibold">{m.title}</span>
                 <span className="mt-0.5 block text-[0.95rem] text-dust">{m.text}</span>
               </button>
+              {m.onward && <button type="button" className="quiet mt-1.5 text-[0.95rem]" onClick={() => onSelect(m.onward!.focus)}>{m.onward.label}</button>}
             </li>
           ))}
         </ul>

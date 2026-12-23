@@ -2,6 +2,7 @@ import type { Asteroid, EarthEvent } from '../../shared/types'
 import { daysBetween, formatDay, today } from '../../shared/dates'
 import { SATELLITES } from '../../shared/satellites'
 import { BODIES, BODY } from '../space/bodies'
+import { birthdayStar, LY, type Birthday, type Star } from '../space/stars'
 import { type Pin } from '../space/store'
 import { ready, type DayData, type Exoplanet, type Flight, type Spacewalk } from './data'
 import { MILESTONES } from './milestones'
@@ -18,10 +19,14 @@ export interface Moment {
   lat?: number
   lon?: number
   distance?: number
+  /** Or how much space around it to fit in view, in km. */
+  radius?: number
   /** Moment in time to show, ms. */
   at?: number
   image?: { url: string; alt: string; page?: string }
   source: string
+  /** Somewhere to go on to from here. */
+  onward?: { label: string; focus: string }
 }
 
 const number = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
@@ -54,9 +59,29 @@ function flyby(a: Asteroid): Moment {
   }
 }
 
-interface Extra { flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[] }
+interface Extra { flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[] }
 
-export function buildMoments(day: string, data: DayData, { flights, spacewalks, planets }: Extra, now = today()): Moment[] {
+const monthOf = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+const span = (years: number) => (years < 1 / 12 ? plural(Math.max(1, Math.round(years * 365.25)), 'day') : years < 1.5 ? plural(Math.round(years * 12), 'month') : `${number(years, 1)} years`)
+
+function starMoment(found: Birthday, planets: Exoplanet[]): Moment {
+  if (found.kind === 'early') return {
+    id: 'star', rank: 33, focus: 'sun', radius: found.next.ly * LY, source: "ESA's Gaia mission", onward: { label: `Fly to ${found.next.name}`, focus: found.next.id },
+    title: "This day's light hasn't reached a star yet",
+    text: `${found.years < 0.003 ? 'It is only just setting out.' : `It has been travelling for ${span(found.years)}.`} The first star it gets to is ${found.next.name}, ${number(found.next.ly, 2)} light-years away, in ${monthOf(found.reaches)}.`,
+  }
+  const { star, years, off, left } = found
+  const loose = star.err > 0.4 ? ` Its distance is known to within about ${number(star.err, 1)} light-years, so the match is approximate.` : ''
+  const when = Math.abs(off) < 0.12 ? `in ${monthOf(left)}, almost exactly then` : `in ${monthOf(left)}, about ${span(Math.abs(off))} ${off > 0 ? 'later' : 'earlier'}`
+  const world = planets.filter((p) => p.star === star.name).length
+  return {
+    id: 'star', rank: 62, focus: 'sun', radius: Math.max(years, star.ly) * LY, onward: { label: `Fly to ${star.name}`, focus: star.id }, source: `ESA's ${star.by} mission`,
+    title: `The star of this day is ${star.name}`,
+    text: `It is ${number(star.ly, 1)} light-years away. The light reaching Earth from it now set out ${when}. ${star.mag <= 6 ? 'You can see it by eye on a dark night.' : 'You need a telescope to see it.'}${world ? ` It has ${plural(world, 'known planet')}.` : ''}${loose}`,
+  }
+}
+
+export function buildMoments(day: string, data: DayData, { flights, spacewalks, planets, stars }: Extra, now = today(), at?: number): Moment[] {
   const out: Moment[] = []
   const past = day <= now
   for (const m of MILESTONES) if (m.day === day)
@@ -136,11 +161,8 @@ export function buildMoments(day: string, data: DayData, { flights, spacewalks, 
   const voyager = BODY.get('voyager-1')!
   if (day > '1977-09-20' && !out.some((m) => m.focus === 'voyager-1')) out.push({ id: 'voyager', title: 'Voyager 1 was on its way out', text: `It had been flying for ${number(daysBetween(voyager.launched!, day))} days. This is where it was.`, rank: 32, focus: 'voyager-1', source: 'JPL Horizons' })
 
-  const years = daysBetween(day, now) / 365.25
-  if (past && years > 4.2) {
-    const star = planets.filter((p) => Math.abs(p.ly - years) < 0.6).sort((a, b) => Math.abs(a.ly - years) - Math.abs(b.ly - years))[0]
-    if (star) out.push({ id: 'star', title: `Light from that day is only now arriving from ${star.star}`, text: `The star is ${number(star.ly, 1)} light-years away and has at least one planet, ${star.t}. Look at it tonight and you see it as it was around this date.`, rank: 35, focus: 'sun', distance: 2.2e10, source: 'NASA Exoplanet Archive' })
-  }
+  const found = past ? birthdayStar(day, at ?? Date.parse(`${now}T12:00:00Z`), stars) : null
+  if (found) out.push(starMoment(found, planets))
   const same = MILESTONES.filter((m) => m.day.slice(5) === day.slice(5) && m.day !== day)
   if (same.length) out.push({ id: 'also', title: `Same date, other year: ${same[0].title}`, text: `${same[0].day.slice(0, 4)}. ${same[0].text}`, rank: 39, focus: same[0].focus, source: 'Space history' })
   // Things that need the future tense read wrong in the past one, so keep only what still makes sense.
@@ -148,13 +170,14 @@ export function buildMoments(day: string, data: DayData, { flights, spacewalks, 
   return usable.sort((a, b) => b.rank - a.rank)
 }
 
-/** The tour: the biggest things first, without sending you back and forth to the same place. */
+/** The tour: the biggest things first and the star of the day at the end, without sending you back and forth to the same place. */
 export function tourOf(moments: Moment[], length = 9): Moment[] {
-  const pool = moments.slice(0, length + 3), stops: Moment[] = []
-  while (pool.length && stops.length < length) {
+  const star = moments.find((m) => m.id === 'star'), room = star ? length - 1 : length
+  const pool = moments.filter((m) => m !== star).slice(0, room + 3), stops: Moment[] = []
+  while (pool.length && stops.length < room) {
     const last = stops.at(-1)?.focus
     const next = stops.length ? pool.findIndex((m, i) => i < 3 && m.focus !== last) : 0
     stops.push(...pool.splice(Math.max(0, next), 1))
   }
-  return stops
+  return star ? [...stops, star] : stops
 }

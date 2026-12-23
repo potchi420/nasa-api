@@ -14,6 +14,7 @@ export interface EarthImage {
   /** The day it shows. Today's picture is still being taken, so that one falls back to the last full day. */
   day: string
   satellite: string
+  layer: string
 }
 
 function loadImage(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
@@ -62,7 +63,7 @@ async function tryDay(day: string, width: number, signal: AbortSignal): Promise<
     try {
       const url = `${WMS}&FORMAT=image/jpeg&WIDTH=${width}&HEIGHT=${width / 2}&LAYERS=${satellite.layer}&TIME=${day}`
       const image = await loadImage(url, signal)
-      if (coverage(image) > 0.75) return { image, day, satellite: satellite.name }
+      if (coverage(image) > 0.75) return { image, day, satellite: satellite.name, layer: satellite.layer }
     } catch {
       if (signal.aborted) return null
     }

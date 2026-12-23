@@ -32,8 +32,8 @@ function poster(space: Space, day: string, moment: Moment): Promise<Blob | null>
   return new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.92))
 }
 
-export default function TourPanel({ moment, index, total, day, space, onStep, onDone }: {
-  moment: Moment; index: number; total: number; day: string; space: Space | null; onStep: (to: number) => void; onDone: () => void
+export default function TourPanel({ moment, index, total, day, space, onStep, onSelect, onDone }: {
+  moment: Moment; index: number; total: number; day: string; space: Space | null; onStep: (to: number) => void; onSelect: (id: string) => void; onDone: () => void
 }) {
   const [note, setNote] = useState('')
   const last = index === total - 1
@@ -60,6 +60,7 @@ export default function TourPanel({ moment, index, total, day, space, onStep, on
         <h3 className="display text-xl leading-tight">{moment.title}</h3>
         <p className="mt-3">{moment.text}</p>
         {moment.image && <Photo {...moment.image} />}
+        {moment.onward && <button type="button" className="quiet mt-3 block" onClick={() => onSelect(moment.onward!.focus)}>{moment.onward.label}</button>}
         <p className="mt-3 text-sm text-dust">Source: {moment.source}</p>
       </div>
       <div className="mt-6 flex items-center gap-3">

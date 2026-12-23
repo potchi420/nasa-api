@@ -13,7 +13,6 @@
     "data:paths": "node scripts/build-paths.mjs",
     "data:archive": "node scripts/build-archive.mjs",
     "data:belt": "node scripts/build-belt.mjs",
-    "data:stars": "node scripts/build-stars.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "tsc --noEmit && vite build",

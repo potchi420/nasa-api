@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dayProblem, formatDay, today } from '../shared/dates'
 import { BODY, SITES } from './space/bodies'
 import { DAY_MS } from './space/ephemeris'
+import { loadStars, type Star } from './space/stars'
 import type { Space } from './space/engine'
 import { getState, isPast, momentOf, setState, useSpace, type Pin } from './space/store'
 import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk } from './day/data'
@@ -47,12 +48,14 @@ export default function App() {
   const sunView = useSpace((s) => s.sunView)
   const failed = useSpace((s) => s.failed)
   const data = useDayData(day)
-  const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[] }>({ flights: [], spacewalks: [], planets: [] })
+  const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[] }>({ flights: [], spacewalks: [], planets: [], stars: [] })
   const [earthPhoto, setEarthPhoto] = useState<Loaded<{ satellite: string; day: string }>>({ status: 'loading' })
   const [sunPhoto, setSunPhoto] = useState<Loaded<{ by: string; taken: string }>>({ status: 'loading' })
   const [over, setOver] = useState<'idle' | 'loading' | 'ready' | 'none' | 'failed'>('idle')
 
-  const moments = useMemo(() => buildMoments(day, data, extra), [day, data, extra])
+  const moments = useMemo(() => buildMoments(day, data, extra, today(), Date.now()), [day, data, extra])
+  const birthday = moments.find((m) => m.id === 'star')?.onward?.focus ?? null
+  useEffect(() => { space?.setBirthday(birthday) }, [space, birthday])
   // The tour is fixed when it starts, so stops don't shuffle as late data arrives.
   const [tour, setTour] = useState<Moment[]>([])
 
@@ -70,8 +73,8 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    void Promise.all([collection<Flight>('flights'), collection<Spacewalk>('spacewalks'), collection<Exoplanet>('exoplanets')])
-      .then(([flights, spacewalks, planets]) => setExtra({ flights, spacewalks, planets }))
+    void Promise.all([collection<Flight>('flights'), collection<Spacewalk>('spacewalks'), collection<Exoplanet>('exoplanets'), loadStars()])
+      .then(([flights, spacewalks, planets, stars]) => setExtra({ flights, spacewalks, planets, stars: stars?.named ?? [] }))
   }, [])
 
   useEffect(() => {
@@ -121,12 +124,14 @@ export default function App() {
     if (!space) return
     setEarthPhoto({ status: 'loading' })
     space.setEarthPhoto(null)
+    setState({ earthPhoto: null, borrowClouds: false })
     const abort = new AbortController()
     const timer = setTimeout(() => {
       const wide = window.innerWidth * window.devicePixelRatio > 1600 ? 4096 : 2048
       void loadEarthImage(day, wide, abort.signal).then((photo) => {
         if (abort.signal.aborted) return
         space.setEarthPhoto(photo?.image ?? null)
+        setState({ earthPhoto: photo && { layer: photo.layer, day: photo.day }, borrowClouds: !photo })
         setEarthPhoto(photo ? { status: 'ready', data: photo } : { status: 'none' })
       })
     }, 350)
@@ -176,12 +181,12 @@ export default function App() {
     document.title = day === today() ? 'The Sky on Your Day' : `Space on ${formatDay(day)}`
   }, [day, focus, mode])
 
-  const pickDay = useCallback((next: string, open: Mode = 'day') => {
+  const pickDay = useCallback((next: string, open: Mode = 'day', place?: string) => {
     setState({ pin: null, playing: true, rate: 60 })
     setMode(open)
     const e = engine.current
     // Seasons and clocks move the daylight, so turn back to the sunny side on arrival.
-    if (e) e.goTo(momentOf(next), () => e.flyTo(e.exists(getState().focus) ? getState().focus : 'earth'))
+    if (e) e.goTo(momentOf(next), () => { const at = place ?? getState().focus; e.flyTo(e.exists(at) ? at : 'earth') })
     else setState({ day: next })
   }, [])
 
@@ -191,7 +196,7 @@ export default function App() {
     setState({ pin: null })
     const go = () => {
       const target = e.exists(m.focus) ? m.focus : 'earth'
-      e.flyTo(target, { lat: m.lat, lon: m.lon, distance: m.distance })
+      e.flyTo(target, { lat: m.lat, lon: m.lon, distance: m.distance, radius: m.radius })
     }
     const at = m.at ?? (m.lon === undefined ? undefined : daylightAt(getState().day, m.lon))
     if (at !== undefined && Math.abs(at - e.time) > 60_000) e.goTo(at, go)
@@ -230,17 +235,17 @@ export default function App() {
       {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={(d) => pickDay(d)} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
       {mode === 'object' && (
         <Panel key="object" title={BODY.get(focus)?.name ?? space?.known(focus)?.name ?? ''} onClose={close}>
-          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onDay={(d) => pickDay(d, 'object')} />
+          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onDay={(d) => (focus.startsWith('star-') ? pickDay(d, 'day', 'earth') : pickDay(d, 'object'))} />
         </Panel>
       )}
       {mode === 'day' && (
         <Panel key="day" title={formatDay(day)} onClose={close}>
-          <DayPanel day={day} moments={moments} data={data} onShow={show} onTour={startTour} />
+          <DayPanel day={day} moments={moments} data={data} onShow={show} onSelect={select} onTour={startTour} />
         </Panel>
       )}
       {mode === 'tour' && tour[stop] && (
         <Panel key="tour" title={formatDay(day)} onClose={close}>
-          <TourPanel moment={tour[stop]} index={stop} total={tour.length} day={day} space={space} onStep={step} onDone={() => setMode('day')} />
+          <TourPanel moment={tour[stop]} index={stop} total={tour.length} day={day} space={space} onStep={step} onSelect={select} onDone={() => setMode('day')} />
         </Panel>
       )}
       {mode === 'archive' && (
