@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { formatDay } from '../../shared/dates'
 import type { Moment } from '../day/moments'
+import { soundsOf } from '../sound/cues'
 import type { Space } from '../space/engine'
 import Photo from './Photo'
+import { Hear } from './Sound'
 
 function poster(space: Space, day: string, moment: Moment): Promise<Blob | null> {
   const view = space.snapshot()
@@ -36,7 +38,7 @@ export default function TourPanel({ moment, index, total, day, space, onStep, on
   moment: Moment; index: number; total: number; day: string; space: Space | null; onStep: (to: number) => void; onSelect: (id: string) => void; onDone: () => void
 }) {
   const [note, setNote] = useState('')
-  const last = index === total - 1
+  const last = index === total - 1, sounds = soundsOf(moment, day)
   async function share() {
     const url = `${window.location.origin}/day/${day}`
     try {
@@ -59,6 +61,7 @@ export default function TourPanel({ moment, index, total, day, space, onStep, on
       <div key={moment.id} aria-live="polite" className="arrive">
         <h3 className="display text-xl leading-tight">{moment.title}</h3>
         <p className="mt-3">{moment.text}</p>
+        {sounds.length > 0 && <div className="mt-2"><Hear ids={sounds} /></div>}
         {moment.image && <Photo {...moment.image} />}
         {moment.onward && <button type="button" className="quiet mt-3 block" onClick={() => onSelect(moment.onward!.focus)}>{moment.onward.label}</button>}
         <p className="mt-3 text-sm text-dust">Source: {moment.source}</p>

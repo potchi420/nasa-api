@@ -17,6 +17,7 @@ export const MILESTONES: Milestone[] = [
   m('1961-04-12', 'Yuri Gagarin becomes the first person in space', 'earth', 'He went once around Earth in 108 minutes, then parachuted into a field where a farmer and her granddaughter found him.', 45.9, 63.3),
   m('1961-05-05', 'Alan Shepard flies', 'earth', 'The first American in space was up for fifteen minutes.', 28.4, -80.6),
   m('1962-02-20', 'John Glenn orbits Earth', 'earth', 'Three laps in just under five hours. He asked Katherine Johnson to check the computer\'s numbers by hand first.', 28.4, -80.6),
+  m('1962-09-12', '"We choose to go to the Moon"', 'moon', 'President Kennedy told a stadium in Houston that Americans would land there before the decade was out. They made it with five months to spare.'),
   m('1962-12-14', 'The first visit to another planet', 'venus', 'Mariner 2 flew past Venus and measured how hot it is.'),
   m('1963-06-16', 'Valentina Tereshkova becomes the first woman in space', 'earth', 'She spent almost three days in orbit, longer than all American astronauts up to then put together.', 45.9, 63.3),
   m('1965-03-18', 'The first spacewalk', 'earth', 'Alexei Leonov floated outside for twelve minutes. His suit swelled so much that he had to let air out to fit back in.'),

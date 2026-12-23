@@ -61,7 +61,7 @@ describe('what the film shows', () => {
 })
 
 describe('playing it', () => {
-  const screen = () => { const seen: string[] = [], words: (string | null)[] = [], state = { ended: false }; return { seen, words, state, to: { scene: (_: number, s: Scene) => seen.push(s.id), caption: (c) => words.push(c?.title ?? null), pin: () => {}, progress: () => {}, end: () => { state.ended = true } } as Screen } }
+  const screen = (beat = () => true) => { const seen: string[] = [], words: (string | null)[] = [], heard: string[] = [], state = { ended: false }; return { seen, words, heard, state, to: { scene: (_: number, s: Scene) => seen.push(s.id), caption: (c) => words.push(c?.title ?? null), pin: () => {}, progress: () => {}, sound: (ids) => heard.push(...ids), onBeat: () => beat(), end: () => { state.ended = true } } as Screen } }
   it('plays every scene that has something in it, then ends', () => {
     const { space, flights, run } = stage(), show = screen()
     new Projector(space, scenesOf(reel([moment('storm', 80, 'sun')])), show.to).play(0)
@@ -78,6 +78,27 @@ describe('playing it', () => {
     expect(show.words.at(-1)).toBe('Earth on your day')
     run(9000)
     expect(show.seen.length).toBeGreaterThan(1)
+  })
+  it('waits for the beat before it cuts, but only for one bar', () => {
+    const { space, run } = stage(), clock = space as unknown as { clock: number }
+    const onBar = screen(() => clock.clock % 3000 < 50), never = screen(() => false)
+    const start = clock.clock
+    new Projector(space, scenesOf(reel([])), onBar.to).play(1)
+    let cut = 0
+    while (!cut && clock.clock < start + 30_000) { run(20); if (onBar.seen.length > 1) cut = clock.clock }
+    expect((cut - 460) % 3000).toBeLessThan(120)
+    new Projector(space, scenesOf(reel([])), never.to).play(1)
+    run(20_000)
+    expect(never.seen.length).toBeGreaterThan(1)
+  })
+  it('stays until people have finished talking', () => {
+    const { space, run } = stage(), show = screen(), landing = { ...moment('milestone-x', 100, 'moon'), title: '"We choose to go to the Moon"' }
+    new Projector(space, scenesOf(reel([landing], { day: '1962-09-12' })), show.to).play(2)
+    run(17_500)
+    expect(show.heard).toEqual(['kennedy'])
+    expect(show.seen).toEqual(['event-milestone-x'])
+    run(9000)
+    expect(show.seen.length).toBe(2)
   })
   it('steps back over empty scenes', () => {
     const { space, run } = stage(), show = screen(), film = new Projector(space, scenesOf(reel([])), show.to)

@@ -5,6 +5,7 @@ A free-roam 3D solar system with a time machine. Fly to any planet, moon, astero
 - **For:** people curious about space or about their own date, on a phone or laptop, often showing it to someone next to them.
 - **Mode:** Experience. The 3D world leads and the interface stays at the edges.
 - **Your day:** enter a date and it plays as a film of about 80 seconds: Earth that day, the biggest events, the star of the day, then out past the galaxies. After it, the same day is there to explore, with a guided flight through everything that happened.
+- **Sound:** music by people and real recordings, never made-up effects. It starts with the first click and one button turns it off.
 - **Scale:** the solar system, and the real stars around it out to about 900 light-years, with the planets known around them. Beyond them: nebulae, clusters, the Milky Way from outside, and real galaxies out to over a billion light-years. The nebulae and galaxies are clouds you can fly into, with places to visit inside.
 - **Star of the day:** every past date gets the star whose light set out around then and is reaching Earth now. Dates too recent for that say when their light will reach the first star.
 - **Success:** someone watches the film to the end, keeps exploring, then sends the link to a friend.

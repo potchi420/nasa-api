@@ -849,6 +849,8 @@ export class Space {
   /** Jumps without the ride, for dragging along the timeline. */
   scrub(time: number) { this.time = clamp(time, FIRST_TIME, LAST_TIME); this.warp = null; this.touch() }
   get warping() { return this.warp !== null }
+  /** How fast the years are going by, from 0 to 1. Nothing at both ends of a jump and most in the middle. */
+  get rewind() { const w = this.warp; return w ? Math.sin(Math.PI * clamp((this.clock - w.start) / w.duration, 0, 1)) : 0 }
   /** Ends a ride through time at once, where it was going. */
   arrive() { const w = this.warp; if (!w) return; this.warp = null; this.time = w.to; this.place(); w.then?.() }
 

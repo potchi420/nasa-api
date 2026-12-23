@@ -9,17 +9,21 @@ import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacew
 import { loadEarthImage, loadOverlay, loadSunPhoto, overlayFor } from './day/images'
 import { buildMoments, daylightAt, eventPins, tourOf, type Moment, spotPins } from './day/moments'
 import { REWIND, type Reel } from './film/script'
+import { soundsOf } from './sound/cues'
+import { sound } from './sound/sound'
 import ArchivePanel from './ui/ArchivePanel'
 import DayPanel from './ui/DayPanel'
 import Film from './ui/Film'
 import Intro from './ui/Intro'
 import ObjectPanel from './ui/ObjectPanel'
 import Panel from './ui/Panel'
+import { Hearing } from './ui/Sound'
 import TimeBar from './ui/TimeBar'
 import TopBar from './ui/TopBar'
 import TourPanel from './ui/TourPanel'
 
-export type Mode = 'intro' | 'object' | 'day' | 'archive' | 'tour' | 'film' | null
+/** 'sounds' is the archive, opened at its list of sounds. */
+export type Mode = 'intro' | 'object' | 'day' | 'archive' | 'sounds' | 'tour' | 'film' | null
 export type Loaded<T> = { status: 'loading' | 'none' } | { status: 'ready'; data: T }
 
 function readAddress() {
@@ -103,7 +107,7 @@ export default function App() {
       if (address.at && !made.exists(address.at)) select(address.at)
       setSpace(made)
       // To poke at from the console while developing.
-      if (import.meta.env.DEV) Object.assign(window, { space: made })
+      if (import.meta.env.DEV) Object.assign(window, { space: made, sound })
     }).catch((error) => { console.error(error); if (!gone) setState({ failed: true, day: address.day ?? today() }) })
     return () => { gone = true; made?.dispose(); engine.current = null; setSpace(null) }
   }, [address, select])
@@ -206,11 +210,17 @@ export default function App() {
     // The clock sets off at once, so that day's pictures load while the years go by.
     e.goTo(momentOf(next), undefined, REWIND)
     setState({ day: next })
+    // Before the film is on screen, because its first scene starts the music.
+    sound.listen('film')
     setWaiting(false)
     setMode('film')
   }, [pickDay])
   const before = mode === 'intro' || (mode === 'film' && waiting)
-  useEffect(() => { if (space && before) { const timer = setTimeout(() => space.warm(), 500); return () => clearTimeout(timer) } }, [space, before])
+  useEffect(() => { if (space && before) { const timer = setTimeout(() => { space.warm(); sound.prepare() }, 500); return () => clearTimeout(timer) } }, [space, before])
+
+  useEffect(() => sound.arm(), [])
+  useEffect(() => (space ? sound.attach(space) : undefined), [space])
+  useEffect(() => sound.listen(before ? 'quiet' : mode === 'film' ? 'film' : 'roam'), [mode, before, space])
 
   const endFilm = useCallback(() => {
     const e = engine.current
@@ -233,6 +243,7 @@ export default function App() {
     const at = m.at ?? (m.lon === undefined ? undefined : daylightAt(getState().day, m.lon))
     if (at !== undefined && Math.abs(at - e.time) > 60_000) e.goTo(at, go)
     else go()
+    sound.play(soundsOf(m, getState().day), 1500)
   }, [])
 
   const startTour = () => {
@@ -247,8 +258,9 @@ export default function App() {
   const step = (to: number) => { setStop(to); show(tour[to]) }
 
   useEffect(() => {
-    if (mode === 'film') return
     const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, select, textarea')) return sound.turn(!getState().sound)
+      if (mode === 'film') return
       const typing = (e.target as HTMLElement).closest('input, select, textarea, button, a')
       if (e.key === ' ' && !typing) { e.preventDefault(); setState({ playing: !getState().playing }) }
       if (e.key === 'Escape' && !typing) setMode(null)
@@ -264,7 +276,7 @@ export default function App() {
       <canvas ref={canvas} tabIndex={0} className="block size-full touch-none" aria-label="The solar system. Drag to turn, scroll to zoom, or use the arrow, plus and minus keys. Use the search box to go to a place by name." role="img" />
       <div ref={labels} aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${mode === 'intro' ? 'opacity-0' : ''}`} />
       {failed && <p role="alert" className="absolute inset-x-4 top-20 mx-auto max-w-md bg-ink p-4">Your browser couldn't start the 3D view. Try another browser, or turn on hardware acceleration in its settings.</p>}
-      {mode !== 'film' && <TopBar mode={mode} space={space} onSelect={select} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />}
+      {mode !== 'film' && <TopBar mode={mode === 'sounds' ? 'archive' : mode} space={space} onSelect={select} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />}
       {mode === 'film' && <Film space={space} reel={reel} waiting={waiting} onPlay={() => startFilm(day)} onDone={endFilm} />}
       {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={startFilm} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
       {mode === 'object' && (
@@ -282,11 +294,12 @@ export default function App() {
           <TourPanel moment={tour[stop]} index={stop} total={tour.length} day={day} space={space} onStep={step} onSelect={select} onDone={() => setMode('day')} />
         </Panel>
       )}
-      {mode === 'archive' && (
+      {(mode === 'archive' || mode === 'sounds') && (
         <Panel key="archive" title="Archive" onClose={close}>
-          <ArchivePanel onDay={(d) => pickDay(d)} onSelect={select} />
+          <ArchivePanel key={mode} start={mode === 'sounds' ? 'sounds' : 'library'} onDay={(d) => pickDay(d)} onSelect={select} />
         </Panel>
       )}
+      {mode !== 'intro' && mode !== 'film' && <Hearing onOpen={() => setMode('sounds')} />}
       <TimeBar space={space} hidden={mode === 'intro' || mode === 'film'} onDay={(d) => pickDay(d, mode === 'object' ? 'object' : 'day')} />
       <span className="sr-only" role="status">{space ? '' : 'Loading the solar system'}</span>
       {!space && !failed && mode !== 'intro' && mode !== 'film' && <p className="absolute inset-x-0 top-1/2 text-center text-dust">Loading the solar system</p>}

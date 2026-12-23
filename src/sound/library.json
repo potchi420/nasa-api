@@ -1,0 +1,533 @@
+{
+ "titan": {
+  "kind": "music",
+  "name": "Titan",
+  "by": "Scott Buckley",
+  "licence": "CC BY 4.0",
+  "page": "https://www.scottbuckley.com.au/library/titan/",
+  "seconds": 171.4
+ },
+ "blue-dot": {
+  "kind": "music",
+  "name": "Pale Blue Dot",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/Stellardrone-InventTheUniverse-CC-BY",
+  "seconds": 163.5
+ },
+ "spaces": {
+  "kind": "music",
+  "name": "The Spaces Between",
+  "by": "Scott Buckley",
+  "licence": "CC BY 4.0",
+  "page": "https://www.scottbuckley.com.au/library/the-spaces-between/",
+  "seconds": 176
+ },
+ "red-giant": {
+  "kind": "music",
+  "name": "Red Giant",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/jamendo-122870",
+  "seconds": 179
+ },
+ "dust": {
+  "kind": "music",
+  "name": "Shadows and Dust",
+  "by": "Scott Buckley",
+  "licence": "CC BY 4.0",
+  "page": "https://www.scottbuckley.com.au/library/shadows-and-dust/",
+  "seconds": 167
+ },
+ "rings": {
+  "kind": "music",
+  "name": "Between the Rings",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/jamendo-175965",
+  "seconds": 148
+ },
+ "heliopause": {
+  "kind": "music",
+  "name": "Approaching the Heliopause",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/Stellardrone-InventTheUniverse-CC-BY",
+  "seconds": 158
+ },
+ "millions": {
+  "kind": "music",
+  "name": "Millions of Stars",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/Stellardrone-InventTheUniverse-CC-BY",
+  "seconds": 144
+ },
+ "ocean": {
+  "kind": "music",
+  "name": "An Ocean of Galaxies",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/Stellardrone-InventTheUniverse-CC-BY",
+  "seconds": 123
+ },
+ "ultra-deep": {
+  "kind": "music",
+  "name": "Ultra Deep Field",
+  "by": "Stellardrone",
+  "licence": "CC BY 3.0",
+  "page": "https://archive.org/details/jamendo-122870",
+  "seconds": 160
+ },
+ "chorus": {
+  "kind": "take",
+  "name": "Radio waves around Earth",
+  "about": "Scientists call this chorus, because it sounds like birds waking up. The Van Allen Probes picked it up in the radiation belts around Earth.",
+  "by": "NASA/University of Iowa",
+  "page": "https://www.nasa.gov/missions/mms/nasa-listens-in-as-electrons-whistle-while-they-work/",
+  "seconds": 11.5
+ },
+ "whistlers": {
+  "kind": "take",
+  "name": "Lightning, heard from space",
+  "about": "Radio waves from lightning travel out into space and arrive as falling whistles. Recorded by the Van Allen Probes.",
+  "by": "NASA/University of Iowa",
+  "page": "https://www.nasa.gov/missions/mms/nasa-listens-in-as-electrons-whistle-while-they-work/",
+  "seconds": 23.5
+ },
+ "sun": {
+  "kind": "loop",
+  "name": "The Sun humming",
+  "about": "Waves rolling around inside the Sun, measured for 40 days by the SOHO spacecraft and played 42,000 times faster.",
+  "by": "ESA, NASA, A. Kosovichev, Stanford Experimental Physics Lab",
+  "page": "https://www.nasa.gov/solar-system/sounds-of-the-sun/",
+  "seconds": 31,
+  "loop": [
+   0.2,
+   31
+  ]
+ },
+ "mars-wind": {
+  "kind": "loop",
+  "name": "Wind on Mars",
+  "about": "The real thing, recorded by the microphone on Perseverance in Jezero Crater a few days after it landed.",
+  "by": "NASA/JPL-Caltech/LANL/CNES/CNRS/ISAE-Supaéro",
+  "page": "https://www.nasa.gov/sounds-from-beyond/",
+  "seconds": 34.5,
+  "loop": [
+   0.2,
+   34.5
+  ]
+ },
+ "dust-devil": {
+  "kind": "take",
+  "name": "A dust devil passing over a rover",
+  "about": "In 2021 a whirlwind 25 metres wide went right over Perseverance while its microphone was on. The ticks are grains of dust.",
+  "by": "NASA/JPL-Caltech/LANL/CNES/CNRS/INTA-CSIC/Space Science Institute/ISAE-Supaéro",
+  "page": "https://www.nasa.gov/sounds-from-beyond/",
+  "seconds": 17.3
+ },
+ "ingenuity": {
+  "kind": "take",
+  "name": "A helicopter flying on Mars",
+  "about": "Ingenuity's blades humming in the thin air, recorded by Perseverance from 80 metres away.",
+  "by": "NASA/JPL-Caltech/LANL/CNES/CNRS/ISAE-Supaéro",
+  "page": "https://www.nasa.gov/sounds-from-beyond/",
+  "seconds": 30
+ },
+ "rover": {
+  "kind": "take",
+  "name": "A rover driving on Mars",
+  "about": "Six metal wheels of Perseverance rolling over the rocks of Jezero Crater in March 2021.",
+  "by": "NASA/JPL-Caltech",
+  "page": "https://www.nasa.gov/sounds-from-beyond/",
+  "seconds": 26
+ },
+ "jupiter": {
+  "kind": "take",
+  "name": "Radio waves at Jupiter",
+  "about": "The chorus of Jupiter's radiation belts, picked up by Voyager as it flew past the planet in 1979.",
+  "by": "NASA and the University of Iowa",
+  "licence": "CC BY 4.0",
+  "page": "https://space-audio.org/",
+  "seconds": 35.4
+ },
+ "ganymede": {
+  "kind": "take",
+  "name": "Flying past Ganymede",
+  "about": "Radio waves the Juno spacecraft heard on 7 June 2021, as it passed about 1,000 km above the largest moon there is.",
+  "by": "NASA/JPL-Caltech/SwRI/Univ of Iowa",
+  "page": "https://www.nasa.gov/sounds-from-beyond/",
+  "seconds": 47
+ },
+ "saturn": {
+  "kind": "take",
+  "name": "Saturn's radio",
+  "about": "Radio waves from Saturn's northern and southern lights, recorded by Cassini and brought down to where we can hear them.",
+  "by": "NASA and the University of Iowa",
+  "licence": "CC BY 4.0",
+  "page": "https://space-audio.org/",
+  "seconds": 45
+ },
+ "uranus": {
+  "kind": "take",
+  "name": "Uranus, turned into sound",
+  "about": "A cello follows the ring around the planet. The brighter the picture, the louder the note.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida), cello by Johnny Mok",
+  "page": "https://chandra.si.edu/photo/2026/sonify11/",
+  "seconds": 15
+ },
+ "interstellar": {
+  "kind": "take",
+  "name": "Between the stars",
+  "about": "The thin gas outside the Sun's bubble, ringing after two outbursts from the Sun. Voyager 1 recorded it in 2012 and 2013.",
+  "by": "NASA/JPL-Caltech/University of Iowa",
+  "page": "https://science.nasa.gov/photojournal/voyager-captures-sounds-of-interstellar-space",
+  "seconds": 11.4
+ },
+ "burst": {
+  "kind": "take",
+  "name": "A solar flare on the radio",
+  "about": "The flare of 28 October 2003, one of the strongest ever measured, as the Cassini spacecraft heard it.",
+  "by": "NASA and the University of Iowa",
+  "licence": "CC BY 4.0",
+  "page": "https://space-audio.org/",
+  "seconds": 8.5
+ },
+ "milky-way": {
+  "kind": "tune",
+  "name": "The middle of our galaxy",
+  "about": "A line sweeps over a picture of it from left to right. Stars become notes, and the brightest part on the right is the giant black hole.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2020/sonify/",
+  "seconds": 62
+ },
+ "orion": {
+  "kind": "tune",
+  "name": "The Orion Nebula",
+  "about": "A line sweeps over the picture from left to right. The nebula plays strings and its stars a harp.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2026/sonify12/",
+  "seconds": 36
+ },
+ "carina": {
+  "kind": "tune",
+  "name": "The Cosmic Cliffs",
+  "about": "The red cliffs are the moving bass, the blue mist above them is the windy part, and the stars are plucked.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2026/sonify12/",
+  "seconds": 36
+ },
+ "m82": {
+  "kind": "tune",
+  "name": "The Cigar Galaxy",
+  "about": "The picture is read like a radar screen, clockwise from the top. Light farther out plays higher.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2026/sonify12/",
+  "seconds": 32
+ },
+ "m16": {
+  "kind": "tune",
+  "name": "The Pillars of Creation",
+  "about": "A line sweeps over the picture from left to right. You can hear the pillars as notes that slide up and down.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2020/sonify/",
+  "seconds": 24
+ },
+ "crab": {
+  "kind": "tune",
+  "name": "The Crab Nebula",
+  "about": "Brass plays the X-rays, strings play the visible light and woodwinds play the infrared.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2020/sonify2/",
+  "seconds": 26
+ },
+ "m51": {
+  "kind": "tune",
+  "name": "The Whirlpool Galaxy",
+  "about": "The picture is read like a radar screen, clockwise from the top. Each kind of light has its own range of notes.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2021/sonify3/",
+  "seconds": 32
+ },
+ "m104": {
+  "kind": "tune",
+  "name": "The Sombrero Galaxy",
+  "about": "Read from top to bottom. The brightest places are the loudest and the highest.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2023/sonify7/",
+  "seconds": 22
+ },
+ "m87": {
+  "kind": "tune",
+  "name": "The black hole in M87",
+  "about": "The jet of the first black hole ever photographed, in X-rays, visible light and radio waves. The loud part on the left is the black hole.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2022/sonify5/",
+  "seconds": 32
+ },
+ "m74": {
+  "kind": "tune",
+  "name": "The Phantom Galaxy",
+  "about": "The picture is read like a radar screen, clockwise from the top. Light farther out plays higher.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2024/sonify8/",
+  "seconds": 34
+ },
+ "cas-a": {
+  "kind": "tune",
+  "name": "Cassiopeia A",
+  "about": "It starts at the dead star in the middle with a triangle and moves outward. Piano is X-rays, strings and brass are warm dust.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2024/sonify9/",
+  "seconds": 34.5
+ },
+ "cen-a": {
+  "kind": "tune",
+  "name": "Centaurus A",
+  "about": "X-rays are wind chimes and the wind, and the stars of the galaxy are strings.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2025/sonify10/",
+  "seconds": 34
+ },
+ "tarantula": {
+  "kind": "tune",
+  "name": "The Tarantula Nebula",
+  "about": "The airy part is gas heated by the winds of huge stars. The rest is cooler gas that will make new ones.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2024/sonify9/",
+  "seconds": 32
+ },
+ "stephan": {
+  "kind": "tune",
+  "name": "Stephan's Quintet",
+  "about": "Far galaxies play a glass marimba, near stars are cymbals, and the five galaxies slide up and down.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2023/sonify7/",
+  "seconds": 32
+ },
+ "perseus": {
+  "kind": "tune",
+  "name": "A black hole you can hear",
+  "about": "Real pressure waves that a black hole sends through the gas of the Perseus cluster, played 57 octaves higher.",
+  "by": "NASA/CXC/SAO/K. Arcand, SYSTEM Sounds (M. Russo, A. Santaguida)",
+  "page": "https://chandra.si.edu/photo/2022/sonify5/",
+  "seconds": 34
+ },
+ "southern-ring": {
+  "kind": "tune",
+  "name": "The Southern Ring Nebula",
+  "about": "Webb's picture in near infrared, read from left to right. Brighter light is louder, and higher up is a higher note.",
+  "by": "NASA, ESA, CSA, STScI, K. Arcand (CXC/SAO), M. Russo and A. Santaguida (SYSTEM Sounds)",
+  "page": "https://www.nasa.gov/data-sonifications/",
+  "seconds": 30
+ },
+ "sputnik": {
+  "kind": "event",
+  "name": "Sputnik's beep",
+  "about": "The radio signal of the first satellite. Anyone with a shortwave radio could hear it pass over.",
+  "by": "NASA",
+  "page": "https://nssdc.gsfc.nasa.gov/planetary/sound/",
+  "seconds": 9.9
+ },
+ "kennedy": {
+  "kind": "event",
+  "name": "\"We choose to go to the Moon\"",
+  "about": "President Kennedy at Rice University in Houston, 12 September 1962.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 16.2
+ },
+ "godspeed": {
+  "kind": "event",
+  "name": "\"Godspeed, John Glenn\"",
+  "about": "Scott Carpenter on the radio, seconds before the launch.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 3
+ },
+ "zero-g": {
+  "kind": "event",
+  "name": "\"Zero G, and I feel fine\"",
+  "about": "John Glenn, just after reaching orbit.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 5.1
+ },
+ "ed-white": {
+  "kind": "event",
+  "name": "The first American spacewalk",
+  "about": "Ed White and Gemini 4 on the radio, 3 June 1965.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 19.3
+ },
+ "apollo-11-liftoff": {
+  "kind": "event",
+  "name": "Apollo 11 lifting off",
+  "about": "The countdown and launch commentary from Florida, 16 July 1969.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 34.5
+ },
+ "eagle": {
+  "kind": "event",
+  "name": "\"The Eagle has landed\"",
+  "about": "Neil Armstrong to Houston, 20 July 1969.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 6.6
+ },
+ "one-small-step": {
+  "kind": "event",
+  "name": "\"One small step\"",
+  "about": "Neil Armstrong at the foot of the ladder, 21 July 1969 in UTC.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 8.15
+ },
+ "peace": {
+  "kind": "event",
+  "name": "\"We came in peace\"",
+  "about": "Neil Armstrong reading the plaque on the leg of the lander.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 12.7
+ },
+ "problem": {
+  "kind": "event",
+  "name": "\"Houston, we've had a problem\"",
+  "about": "The crew of Apollo 13, more than 300,000 km from home.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 3.25
+ },
+ "mccandless": {
+  "kind": "event",
+  "name": "\"A heck of a big leap for me\"",
+  "about": "Bruce McCandless, flying free of the shuttle with nothing holding him.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 6.3
+ },
+ "saturn-v": {
+  "kind": "event",
+  "name": "A Saturn V taking off",
+  "about": "The rocket that took people to the Moon.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 26
+ },
+ "saturn-ib": {
+  "kind": "event",
+  "name": "A Saturn IB taking off",
+  "about": "The launch of the first crew to Skylab, 25 May 1973.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 24
+ },
+ "titan-ii": {
+  "kind": "event",
+  "name": "A Titan II",
+  "about": "The rocket of the Gemini flights, recorded in December 1965.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 24.4
+ },
+ "soyuz": {
+  "kind": "event",
+  "name": "A Soyuz taking off",
+  "about": "This family of rockets has carried people from Baikonur since Gagarin.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 27.4
+ },
+ "sts-1": {
+  "kind": "event",
+  "name": "The first shuttle taking off",
+  "about": "Columbia leaving the ground on 12 April 1981.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 13.6
+ },
+ "shuttle": {
+  "kind": "event",
+  "name": "A space shuttle taking off",
+  "about": "First the three main engines, then the boosters.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 29.5
+ },
+ "booms": {
+  "kind": "event",
+  "name": "A shuttle coming home",
+  "about": "Two bangs, one from the nose and one from the tail, a few minutes before it lands.",
+  "by": "NASA",
+  "page": "https://archive.org/details/NasaAudioHighlightReels",
+  "seconds": 5.9
+ },
+ "falcon-9": {
+  "kind": "event",
+  "name": "A Falcon 9 taking off",
+  "about": "Recorded next to the launch pad when Crew-11 left for the space station on 1 August 2025.",
+  "by": "NASA",
+  "page": "https://images.nasa.gov/details/KSC-20250801-AU-LMM01-0001-SpaceX_Crew_11_Live_Launch_Coverage_Blast1_Blast2-M14833",
+  "seconds": 25.2
+ },
+ "artemis-ii": {
+  "kind": "event",
+  "name": "Artemis II leaving for the Moon",
+  "about": "The sound reaching the crowd on the causeway in Florida, 1 April 2026.",
+  "by": "NASA",
+  "page": "https://images.nasa.gov/details/KSC-20260401-AU-LMM01-0001-Artemis_II_Live_Launch_Coverage_Causeway",
+  "seconds": 38
+ },
+ "gw150914": {
+  "kind": "event",
+  "name": "The first gravitational wave",
+  "about": "The ripple itself, as LIGO's detector in Hanford measured it. Its pitch is raised so we can hear it, and it plays three times.",
+  "by": "LIGO Scientific Collaboration, Virgo Collaboration, GWOSC",
+  "licence": "CC BY 4.0",
+  "page": "https://gwosc.org/audio/",
+  "seconds": 8.1
+ },
+ "lvt151012": {
+  "kind": "event",
+  "name": "Two black holes colliding",
+  "about": "The ripple itself, as LIGO's detector in Hanford measured it. Its pitch is raised so we can hear it, and it plays three times.",
+  "by": "LIGO Scientific Collaboration, Virgo Collaboration, GWOSC",
+  "licence": "CC BY 4.0",
+  "page": "https://gwosc.org/audio/",
+  "seconds": 8.1
+ },
+ "gw151226": {
+  "kind": "event",
+  "name": "Two black holes colliding",
+  "about": "The ripple itself, as LIGO's detector in Hanford measured it. Its pitch is raised so we can hear it, and it plays three times.",
+  "by": "LIGO Scientific Collaboration, Virgo Collaboration, GWOSC",
+  "licence": "CC BY 4.0",
+  "page": "https://gwosc.org/audio/",
+  "seconds": 8.1
+ },
+ "gw170104": {
+  "kind": "event",
+  "name": "Two black holes colliding",
+  "about": "The ripple itself, as LIGO's detector in Hanford measured it. Its pitch is raised so we can hear it, and it plays three times.",
+  "by": "LIGO Scientific Collaboration, Virgo Collaboration, GWOSC",
+  "licence": "CC BY 4.0",
+  "page": "https://gwosc.org/audio/",
+  "seconds": 8.1
+ },
+ "flight": {
+  "kind": "flight",
+  "name": "The roar when you fly",
+  "about": "Artemis II again, recorded on the beach by the launch pads. It gets louder and clearer the faster you go.",
+  "by": "NASA",
+  "page": "https://images.nasa.gov/details/KSC-20260401-AU-LMM01-0001-Artemis_II_Live_Launch_Coverage_South_Beach",
+  "seconds": 24,
+  "loop": [
+   0.2,
+   24
+  ]
+ }
+}

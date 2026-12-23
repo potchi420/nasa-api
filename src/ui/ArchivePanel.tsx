@@ -4,6 +4,7 @@ import { formatDay } from '../../shared/dates'
 import { worldId } from '../space/worlds'
 import { useCollection, type Exoplanet, type Flight, type Spacewalk } from '../day/data'
 import { libraryPage, searchLibrary, type LibraryItem } from '../day/images'
+import SoundPanel from './Sound'
 
 interface Row { key: string; title: string; text?: string; note?: string; url?: string; day?: string; go?: string }
 const MONTHS = 'JanFebMarAprMayJunJulAugSepOctNovDec'
@@ -130,6 +131,7 @@ const plainRow = (x: { t: string; d?: string; s?: string; u?: string }, i: numbe
 
 const TABS: { id: string; name: string; show: (go: Going) => ReactNode }[] = [
   { id: 'library', name: 'Photos and films', show: () => <Library /> },
+  { id: 'sounds', name: 'Sounds and music', show: () => <SoundPanel /> },
   { id: 'flights', name: 'Crewed flights', show: (go) => <Kept<Flight> name="flights" hint="Filter by name or mission" intro="People who went to space, from 1961 on. Pick a flight to go to its launch day. This list comes from Wikidata and has a few gaps." toRow={flightRow} {...go} /> },
   { id: 'spacewalks', name: 'Spacewalks', show: (go) => <Kept<Spacewalk> name="spacewalks" hint="Filter by astronaut or mission" intro="Every spacewalk from 1965 to 2013, with NASA's notes on each. Pick one to go to that day." toRow={spacewalkRow} {...go} /> },
   { id: 'calls', name: 'Close calls ahead', show: (go) => <CloseCalls {...go} /> },
@@ -141,8 +143,8 @@ const TABS: { id: string; name: string; show: (go: Going) => ReactNode }[] = [
   { id: 'facilities', name: 'Labs and test sites', show: (go) => <Kept<{ t: string }> name="facilities" hint="Filter by name, city or state" intro="Wind tunnels, vacuum chambers and launch pads, with the year each opened." toRow={plainRow} {...go} /> },
 ]
 
-export default function ArchivePanel(go: Going) {
-  const [tab, setTab] = useState('library')
+export default function ArchivePanel({ start, ...go }: Going & { start: string }) {
+  const [tab, setTab] = useState(start)
   return (
     <>
       <select aria-label="Choose a collection" className="pick w-full" value={tab} onChange={(e) => setTab(e.target.value)}>

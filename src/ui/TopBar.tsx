@@ -4,6 +4,7 @@ import { BODIES } from '../space/bodies'
 import { kindName } from '../space/deep'
 import type { Space } from '../space/engine'
 import { setState, useSpace } from '../space/store'
+import { SoundButton } from './Sound'
 
 const KIND: Record<string, string> = { star: 'Star', planet: 'Planet', dwarf: 'Dwarf planet', moon: 'Moon', craft: 'Spacecraft', asteroid: 'Asteroid', comet: 'Comet', satellite: 'Satellite', flyby: 'Passing asteroid', distant: 'Star', exoplanet: 'Planet of another star', deep: 'Deep sky' }
 const FIRST = ['sun', 'earth', 'moon', 'mars', 'jupiter', 'saturn', 'pluto', 'voyager-1', 'webb', 'cassini', 'halley', 'apophis']
@@ -91,6 +92,7 @@ export default function TopBar({ mode, space, onSelect, onMode }: { mode: Mode; 
         <button type="button" className="tab max-lg:hidden" aria-pressed={orbits} onClick={() => setState({ orbits: !orbits })}>Orbits</button>
         {tab('day', 'This day')}
         {tab('archive', 'Archive')}
+        <SoundButton />
       </div>
     </nav>
   )

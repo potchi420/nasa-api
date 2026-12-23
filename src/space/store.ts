@@ -1,7 +1,8 @@
-import type { Source } from './gaps'
-import type { Light } from './volume'
 import { useSyncExternalStore } from 'react'
 import { noon, today } from '../../shared/dates'
+import type { SoundId } from '../sound/library'
+import type { Source } from './gaps'
+import type { Light } from './volume'
 
 export interface Pin {
   id: string
@@ -38,10 +39,16 @@ export interface SpaceState {
   nearby: string[]
   /** No satellite photo exists for this day, so the globe wears another day's clouds. */
   borrowClouds: boolean
-  /** The satellite picture on the globe: which NASA layer and which day. */
   /** Kind of light the galaxy in view is shown in. */
   light: Light
+  /** The satellite picture on the globe: which NASA layer and which day. */
   earthPhoto: { layer: string; day: string; spares: Source[] } | null
+  sound: boolean
+  /** From 0 to 1. */
+  volume: number
+  /** The recording and the music that are playing. */
+  hearing: SoundId | null
+  music: SoundId | null
 }
 
 export const RATES = [
@@ -51,9 +58,12 @@ export const RATES = [
 export const FIRST_TIME = Date.UTC(1900, 0, 1)
 export const LAST_TIME = Date.UTC(2034, 11, 31, 12)
 
+const remembered = (key: string) => { try { return localStorage.getItem(key) } catch { return null } }
+
 let state: SpaceState = {
   day: today(), focus: 'earth', distance: 0, playing: true, rate: 1, ready: false, failed: false, overlay: 'none', sunView: 'gold',
   labels: true, orbits: true, light: 'photo', pin: null, nearby: [], earthPhoto: null, borrowClouds: false,
+  sound: remembered('sound') !== 'off', volume: Math.min(1, Math.max(0.05, Number(remembered('volume') ?? 0.8) || 0.8)), hearing: null, music: null,
 }
 const listeners = new Set<() => void>()
 

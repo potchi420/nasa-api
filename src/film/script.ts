@@ -1,13 +1,16 @@
 import { daysBetween, formatDay, today } from '../../shared/dates'
 import type { Moment } from '../day/moments'
 import { daylightAt } from '../day/moments'
+import { soundsOf } from '../sound/cues'
+import { LIBRARY, type SoundId } from '../sound/library'
+import { BAR } from '../sound/score'
 import { vast } from '../space/deep'
 import type { Aim, Drift, Space } from '../space/engine'
 import { LY, type Birthday } from '../space/stars'
 import { momentOf, reducedMotion, type Pin } from '../space/store'
 
 export interface Caption { title: string; text: string }
-export interface Cue { at: number; caption?: Caption | null; go?: (space: Space) => void; pin?: Pin | null }
+export interface Cue { at: number; caption?: Caption | null; go?: (space: Space) => void; pin?: Pin | null; sound?: SoundId[] }
 export interface Scene {
   id: string
   /** What the button that jumps to it says. */
@@ -35,9 +38,14 @@ const YEAR = 365.2564
 const number = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
 const monthOf = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
 export const REWIND = 6400
+/** The words come up 74% of the way in. For our galaxy that is two bars in, where the whole orchestra comes in. */
+const HOME = (2 * BAR * 1000) / 0.74
 
 /** Long enough to read it at an easy pace, and then look up. */
 export const reading = ({ title, text }: Caption) => Math.min(9200, Math.max(5400, 2000 + (title.length + text.length) * 42))
+
+/** Seconds to stay for what is heard. People get to finish, but a launch only has to pass by. */
+export const hearing = (ids: SoundId[]) => Math.min(20, ids.reduce((all, id) => all + (LIBRARY[id].seconds > 22 && id !== 'apollo-11-liftoff' ? 12.5 : LIBRARY[id].seconds + 0.8), 0))
 
 /** Whole sentences, as many as fit on screen. */
 export function brief(text: string, room = 170): string {
@@ -65,14 +73,18 @@ export function leads(moments: Moment[]): Moment[] {
   return first ? (second ? [first, second] : [first]) : []
 }
 
-function shot(id: string, name: string, flight: number, caption: Caption, go: (space: Space) => void, more: { drift?: Drift; orbits?: boolean; pin?: Pin; until?: () => boolean; rest?: number } = {}): Scene {
-  const arrive = reducedMotion() ? 450 : flight * 0.74, lasts = arrive + reading(caption) + (more.rest ?? 0)
+function shot(id: string, name: string, flight: number, caption: Caption, go: (space: Space) => void, more: { drift?: Drift; orbits?: boolean; pin?: Pin; until?: () => boolean; sounds?: SoundId[] } = {}): Scene {
+  const arrive = reducedMotion() ? 450 : flight * 0.74, { sounds = [] } = more
+  // A launch swells while you fly in. Words are for when you are there.
+  const loud = sounds.some((id) => LIBRARY[id].seconds > 22), at = loud ? Math.min(900, arrive) : arrive + 350
+  const lasts = Math.max(arrive + reading(caption), sounds.length ? at + hearing(sounds) * 1000 : 0)
   return {
     id, name, lasts, until: more.until,
     cues: [
-      { at: 0, pin: null, go: (space) => { space.arrive(); space.setFilm({ orbits: more.orbits ?? false }); go(space); space.setDrift(more.drift ?? [0.03, 0, -0.008]) } },
+      { at: 0, pin: null, go: (space: Space) => { space.arrive(); space.setFilm({ orbits: more.orbits ?? false }); go(space); space.setDrift(more.drift ?? [0.03, 0, -0.008]) } },
       { at: arrive, caption, pin: more.pin },
-    ],
+      ...(sounds.length ? [{ at, sound: sounds }] : []),
+    ].sort((a, b) => a.at - b.at),
   }
 }
 
@@ -84,6 +96,7 @@ function eventShot(m: Moment, day: string, space: Space): Scene {
     // A marked place has to stay in the middle.
     drift: placed ? [0.007, 0.001, -0.014] : [0.028, 0.003, -0.01], orbits: true,
     pin: placed ? { id: 'film', body: id, lat: m.lat!, lon: m.lon!, kind: 'here', label: '', title: '', text: '' } : undefined,
+    sounds: soundsOf(m, day),
   })
 }
 
@@ -142,7 +155,7 @@ export function scenesOf(reel: Reel): Maker[] {
   out.push(
     (space) => starShot('light', space, reel),
     (space) => starShot('star', space, reel),
-    () => shot('home', 'The Milky Way', 7600, { title: 'The Milky Way', text: 'Every star you can see by eye is in here. So is everyone who ever lived.' }, (s) => { s.ready(next); s.flyTo('deep-milky-way', { duration: 7600 }) }, {
+    () => shot('home', 'The Milky Way', HOME, { title: 'The Milky Way', text: 'Every star you can see by eye is in here. So is everyone who ever lived.' }, (s) => { s.ready(next); s.flyTo('deep-milky-way', { duration: HOME }) }, {
       drift: [0.05, -0.006, 0], pin: { id: 'film', body: 'deep-milky-way', lat: 0, lon: 0, kind: 'spot', label: 'You are here', title: '', text: '', spot: [0, HERE, 0] },
     }),
     (space) => {

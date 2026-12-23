@@ -112,6 +112,13 @@ function cosmicMoments(day: string, cosmic: Cosmic): Moment[] {
   return out
 }
 
+/** Flights that ended badly. An empty one is already told by a milestone. */
+const LOST: Record<string, { title: string; text: string }> = {
+  'Soyuz 1': { title: 'Vladimir Komarov dies on Soyuz 1', text: 'His parachute failed after a day of problems in orbit. Nobody had died on a spaceflight before.' },
+  'Soyuz 11': { title: 'The crew of Soyuz 11 dies on the way home', text: 'Georgy Dobrovolsky, Vladislav Volkov and Viktor Patsayev had lived on the first space station for 23 days. A valve opened too early and let their air out.' },
+  'STS-51-L': { title: '', text: '' }, 'STS-107': { title: '', text: '' },
+}
+
 export function buildMoments(day: string, data: DayData, { flights, spacewalks, planets, stars, cosmic }: Extra, now = today(), at?: number): Moment[] {
   const out: Moment[] = []
   const past = day <= now
@@ -123,6 +130,9 @@ export function buildMoments(day: string, data: DayData, { flights, spacewalks, 
     out.push({ id: `launch-${body.id}`, title: `${body.name} was launched`, text: body.about, rank: 92, focus: 'earth', source: 'Space history' })
 
   for (const f of flights) {
+    const lost = LOST[f.t]
+    // The day of an accident has its own headline.
+    if (lost && f.e === day) { if (lost.title) out.push({ id: `lost-${f.t}`, ...lost, rank: 95, focus: 'earth', source: 'Space history' }); continue }
     if (f.d === day) out.push({ id: `lift-${f.t}`, title: `${f.t} lifted off`, text: `On its crew list: ${list(f.c)}.`, rank: known ? 60 : 82, focus: 'earth', source: 'Wikidata' })
     else if (f.e === day) out.push({ id: `down-${f.t}`, title: `${f.t} came home`, text: `The flight lasted ${plural(daysBetween(f.d, day), 'day')}. On its crew list: ${list(f.c)}.`, rank: 60, focus: 'earth', source: 'Wikidata' })
   }

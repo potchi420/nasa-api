@@ -135,6 +135,27 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 .mark { position: absolute; top: 0.35rem; width: 1px; height: 7px; background: #8d8ea0; }
 @media (max-width: 40rem) { .decade:nth-child(even) { display: none; } }
 
+/* What you are hearing. It sits in the view like the names do, and leaves again. */
+.hear { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2rem; cursor: pointer; font-weight: 550; font-size: 0.95rem; }
+.hear svg { width: 1.1rem; height: 1.1rem; color: var(--color-sun); }
+.hear:hover span { text-decoration: underline; text-decoration-color: var(--color-sun); text-underline-offset: 0.25em; }
+.hearing {
+  position: absolute; z-index: 9; left: 1rem; bottom: 7.4rem; display: flex; align-items: center; gap: 0.5rem; max-width: min(24rem, 100% - 2rem); padding: 0.35rem 0.6rem; text-align: left;
+  background: rgb(7 8 15 / 0.78); font-size: 0.9rem; line-height: 1.3; color: var(--color-moon); animation: arrive 900ms both; transition: opacity 900ms;
+}
+button.hearing { cursor: pointer; }
+button.hearing:hover span { text-decoration: underline; text-decoration-color: var(--color-sun); text-underline-offset: 0.25em; }
+.hearing svg { flex: none; width: 1.1rem; height: 1.1rem; fill: none; stroke: var(--color-sun); stroke-width: 1.6; stroke-linecap: round; }
+.hearing-gone { opacity: 0; }
+@media (max-width: 47.99rem) { .hearing { bottom: auto; top: 4rem; } }
+.film .hearing-film { position: absolute; background: none; left: max(1.25rem, 4vw); top: 1.25rem; bottom: auto; }
+.dial { flex: 1; min-width: 0; height: 2rem; appearance: none; background: transparent; cursor: pointer; }
+.dial::-webkit-slider-runnable-track { height: 2px; background: #6d6e7e; }
+.dial::-moz-range-track { height: 2px; background: #6d6e7e; }
+.dial::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; margin-top: -6px; border-radius: 50%; background: var(--color-sun); }
+.dial::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--color-sun); }
+.dial:disabled { opacity: 0.4; cursor: default; }
+
 /* The film: words low on the left, and the view free of everything else. */
 .film {
   position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; justify-content: flex-end; gap: 1.1rem; pointer-events: none; overflow: hidden;
@@ -166,6 +187,8 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 .film-reel i { display: block; height: 3px; background: rgb(233 230 220 / 0.28); overflow: hidden; transition: height 160ms; }
 .film-reel button:hover i { height: 7px; }
 .film-reel b { display: block; height: 100%; background: var(--color-moon); transform: scaleX(0); transform-origin: left; }
+/* A phone has no room for the reel beside the buttons, so it gets its own row. */
+@media (max-width: 40rem) { .film-controls { flex-wrap: wrap; } .film-reel { order: -1; flex: 1 0 100%; padding: 0; } .film-controls .tab { margin-left: auto; } }
 .film-cut { display: none; }
 /* Where on the globe it happened. */
 .pin-here::before { background: var(--color-sun); width: 12px; height: 12px; left: -6px; top: -6px; }

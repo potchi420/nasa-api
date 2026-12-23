@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDay, today } from '../../shared/dates'
-import { Projector } from '../film/projector'
+import { FADE, Projector } from '../film/projector'
 import { scenesOf, type Caption, type Reel } from '../film/script'
+import { sound } from '../sound/sound'
 import type { Space } from '../space/engine'
+import { Credit, Hearing, SoundButton } from './Sound'
 
 /** The year fills the screen and stretches with the speed of time, the way the date on the time bar does. */
 function RunningDate({ space, day }: { space: Space; day: string }) {
@@ -54,18 +56,20 @@ export default function Film({ space, reel, waiting, onPlay, onDone }: { space: 
   useEffect(() => {
     if (!running) return
     const projector = (film.current = new Projector(space, makers, {
-      scene: (index, s) => { setScene({ index, id: s.id }); setEnded(false); bars.current.forEach((b, i) => { if (b) b.style.transform = `scaleX(${i < index ? 1 : 0})` }) },
+      scene: (index, s) => { sound.scene(s.id, s.lasts); setScene({ index, id: s.id }); setEnded(false); bars.current.forEach((b, i) => { if (b) b.style.transform = `scaleX(${i < index ? 1 : 0})` }) },
       // The words fade out before they are taken away.
       caption: (c) => { setGone(!c); if (c) setCaption(c) },
       pin: (pin) => space.setPins(pin ? [pin] : []),
       progress: (index, share) => { const bar = bars.current[index]; if (bar) bar.style.transform = `scaleX(${share})` },
-      end: () => setEnded(true),
+      sound: (ids) => sound.play(ids),
+      onBeat: () => sound.onBar(FADE / 1000),
+      end: () => { sound.scene('end', 0); setEnded(true) },
     }))
     projector.play(0)
     return () => { projector.dispose(); space.hold(false); space.setFilm(null); space.setPins([]) }
   }, [running, space, makers])
 
-  const pause = useCallback((on: boolean) => { setPaused(on); space?.hold(on) }, [space])
+  const pause = useCallback((on: boolean) => { setPaused(on); space?.hold(on); sound.hold(on) }, [space])
   const step = useCallback((by: 1 | -1) => { pause(false); film.current?.step(by) }, [pause])
   useEffect(() => { if (space) space.onTap = () => { if (running && !ended) pause(!paused) }; return () => { if (space) space.onTap = null } }, [space, running, ended, paused, pause])
   const again = () => { setEnded(false); film.current?.play(0) }
@@ -132,8 +136,10 @@ export default function Film({ space, reel, waiting, onPlay, onDone }: { space: 
             <button type="button" className="quiet" onClick={again}>Watch it again</button>
           </div>
           <p role="status" className="mt-3 min-h-6 text-sm break-all text-dust">{note}</p>
+          <p className="text-sm text-dust">Music: “Titan” by <Credit id="titan" /></p>
         </div>
       )}
+      <Hearing film />
       <div className="film-controls" inert={ended || undefined}>
         <button type="button" className="icon" onClick={() => pause(!paused)} aria-label={paused ? 'Play' : 'Pause'}>
           <svg viewBox="0 0 20 20" aria-hidden>{paused ? <path d="M7 5l8 5-8 5z" fill="currentColor" /> : <path d="M7 5v10M13 5v10" />}</svg>
@@ -143,6 +149,7 @@ export default function Film({ space, reel, waiting, onPlay, onDone }: { space: 
         </div>
         <button type="button" className="icon" onClick={() => step(-1)} aria-label="Previous scene"><svg viewBox="0 0 20 20" aria-hidden><path d="M12 5l-5 5 5 5" /></svg></button>
         <button type="button" className="icon" onClick={() => step(1)} aria-label="Next scene"><svg viewBox="0 0 20 20" aria-hidden><path d="M8 5l5 5-5 5" /></svg></button>
+        <SoundButton />
         <button type="button" className="tab" onClick={onDone}>Skip the film</button>
       </div>
     </main>

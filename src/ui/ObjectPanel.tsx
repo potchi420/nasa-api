@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { SourceResult, Weather } from '../../shared/types'
 import { formatDay } from '../../shared/dates'
 import type { Loaded } from '../App'
+import { recordingOf } from '../sound/cues'
+import { LIBRARY } from '../sound/library'
 import { ready, type DayData } from '../day/data'
 import { libraryPage, overlayFor, overlayNames, OVERLAYS, searchLibrary, SUN_VIEWS, type LibraryItem } from '../day/images'
 import { spotPins } from '../day/moments'
@@ -13,6 +15,7 @@ import { AU } from '../space/ephemeris'
 import type { Space } from '../space/engine'
 import { isPast, momentOf, reducedMotion, setState, useSpace } from '../space/store'
 import Photo from './Photo'
+import { Hear } from './Sound'
 
 const round = (n: number, digits = 0) => n.toLocaleString('en', { maximumFractionDigits: digits })
 export function distanceText(km: number): string {
@@ -227,7 +230,7 @@ export default function ObjectPanel(props: Props) {
   const fromEarth = id === 'earth' ? null : space?.distanceBetween(id, 'earth')
   const fromSun = id === 'sun' ? null : space?.distanceBetween(id, 'sun')
   const star = space?.starInfo(id)
-  const history = MILESTONES.filter((m) => m.focus === id && m.day !== day)
+  const history = MILESTONES.filter((m) => m.focus === id && m.day !== day), recording = recordingOf(id, day)
 
   const story = pin && pin.body === id && (
     <div ref={card} className={`${pin.spot ? 'mt-3' : 'mb-6'} scroll-my-4 bg-raised p-4`}>
@@ -245,6 +248,12 @@ export default function ObjectPanel(props: Props) {
     <>
       {!pin?.spot && story}
       <p>{body.about}</p>
+      {recording && (
+        <div className="mt-3">
+          <Hear ids={[recording]} say={LIBRARY[recording].kind === 'tune' ? 'Hear its picture as music' : 'Hear what it sounds like'} />
+          <p className="text-sm text-dust">{LIBRARY[recording].about}</p>
+        </div>
+      )}
       <dl className="facts mt-5">
         {body.facts?.map(([name, value]) => <div key={name} className="contents"><dt>{name}</dt><dd>{value}</dd></div>)}
         {body.launched && <><dt>Launched</dt><dd>{formatDay(body.launched)}</dd></>}
