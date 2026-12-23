@@ -68,7 +68,7 @@ function loadData(url: string, done: (t: Texture) => void) {
     wake()
   })
 }
-export const textureOf = (image: HTMLImageElement) => dress(new Texture(image))
+export const textureOf = (image: HTMLImageElement | HTMLCanvasElement) => dress(new Texture(image))
 
 const basis = new Matrix4()
 const v3 = (v: Vec) => new Vector3(...v)
@@ -182,7 +182,7 @@ function plain(body: Body): Globe {
   }
 }
 
-export interface EarthGlobe extends Globe { photo(image: HTMLImageElement | null): void; overlay(image: HTMLImageElement | null): void }
+export interface EarthGlobe extends Globe { photo(image: HTMLImageElement | HTMLCanvasElement | null): void; overlay(image: HTMLImageElement | null): void }
 
 function earth(body: Body): EarthGlobe {
   const uniforms = {
@@ -198,7 +198,7 @@ function earth(body: Body): EarthGlobe {
   loadMap('/textures/earth-base.jpg', (t) => { uniforms.uBase.value = t })
   loadMap(`/textures/earth-night${sharp ? '-hi' : ''}.jpg`, (t) => { uniforms.uNight.value = t })
   let photo = false, clouds = false
-  const swap = (slot: { value: Texture }, amount: { value: number }, image: HTMLImageElement | null) => {
+  const swap = (slot: { value: Texture }, amount: { value: number }, image: HTMLImageElement | HTMLCanvasElement | null) => {
     if (slot.value !== blank) slot.value.dispose()
     slot.value = image ? textureOf(image) : blank
     amount.value = image ? 1 : 0

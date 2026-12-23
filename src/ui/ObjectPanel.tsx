@@ -77,7 +77,7 @@ function Gallery({ query }: { query: string }) {
 }
 
 interface Props {
-  space: Space | null; id: string; day: string; data: DayData; earthPhoto: Loaded<{ satellite: string; day: string }>; sunPhoto: Loaded<{ by: string; taken: string }>
+  space: Space | null; id: string; day: string; data: DayData; earthPhoto: Loaded<{ satellite: string; day: string; filled: string | null }>; sunPhoto: Loaded<{ by: string; taken: string }>
   overlayState: string; onSelect: (id: string) => void; onDay: (day: string) => void
 }
 
@@ -89,7 +89,7 @@ function EarthPart({ day, data, earthPhoto, overlayState }: Props) {
     <>
       <p className="mt-3 text-dust">
         {earthPhoto.status === 'loading' ? 'Loading the satellite picture of this day…'
-          : earthPhoto.status === 'ready' ? `These are the real clouds and land of ${formatDay(earthPhoto.data.day)}, photographed by the ${earthPhoto.data.satellite} satellite.`
+          : earthPhoto.status === 'ready' ? `These are the real clouds and land of ${formatDay(earthPhoto.data.day)}, photographed by the ${earthPhoto.data.satellite} satellite.${earthPhoto.data.filled ? ` The strips it missed come from ${earthPhoto.data.filled}.` : ''}`
           : day < '2000-02-24' ? 'Daily satellite pictures start in February 2000, so these are borrowed clouds, from 20 March 2020.' : 'There is no complete satellite picture for this day yet, so these are borrowed clouds, from 20 March 2020.'}
       </p>
       <label className="mt-5 block font-semibold">Lay over the globe

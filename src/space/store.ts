@@ -1,3 +1,4 @@
+import type { Source } from './gaps'
 import { useSyncExternalStore } from 'react'
 import { noon, today } from '../../shared/dates'
 
@@ -32,7 +33,7 @@ export interface SpaceState {
   /** No satellite photo exists for this day, so the globe wears another day's clouds. */
   borrowClouds: boolean
   /** The satellite picture on the globe: which NASA layer and which day. */
-  earthPhoto: { layer: string; day: string } | null
+  earthPhoto: { layer: string; day: string; spares: Source[] } | null
 }
 
 export const RATES = [

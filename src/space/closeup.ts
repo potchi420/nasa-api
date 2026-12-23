@@ -1,3 +1,4 @@
+import { fillGaps, type Source } from './gaps'
 import { getState } from './store'
 
 /** A sharp picture of the part of a globe you are looking at, fetched once you are close enough to need it. */
@@ -44,8 +45,9 @@ export async function loadPatch(id: string, lat: number, lon: number, span: numb
     const w = Math.min(wide, 360), h = Math.min(span, 180)
     const west = Math.max(-180, Math.min(180 - w, lon - w / 2)), south = Math.max(-90, Math.min(90 - h, lat - h / 2))
     const k = pixels / Math.max(w, h)
-    const query = photo ? `&LAYERS=${photo.layer}&TIME=${photo.day}` : '&LAYERS=BlueMarble_NextGeneration'
-    const image = await load(`${GIBS}${query}&BBOX=${west.toFixed(4)},${south.toFixed(4)},${(west + w).toFixed(4)},${(south + h).toFixed(4)}&WIDTH=${Math.round(w * k)}&HEIGHT=${Math.round(h * k)}`, signal)
+    const ask = (query: string) => load(`${GIBS}${query}&BBOX=${west.toFixed(4)},${south.toFixed(4)},${(west + w).toFixed(4)},${(south + h).toFixed(4)}&WIDTH=${Math.round(w * k)}&HEIGHT=${Math.round(h * k)}`, signal)
+    const take = (s: Source) => ask(`&LAYERS=${s.layer}&TIME=${s.day}`)
+    const image = photo ? (await fillGaps(await take(photo), photo.spares, take)).image : await ask('&LAYERS=BlueMarble_NextGeneration')
     return { image, box: [(west + 180) / 360, (south + 90) / 180, w / 360, h / 180] }
   }
   const trek = TREK[id]

@@ -1,20 +1,39 @@
+import { fillGaps, type Source } from '../space/gaps'
 import { daysBetween, noon, today } from '../../shared/dates'
 
 const WMS = 'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&SRS=EPSG:4326&BBOX=-180,-90,180,90'
 
 const SATELLITES = [
   { layer: 'VIIRS_NOAA20_CorrectedReflectance_TrueColor', name: 'NOAA-20', from: '2018-01-05' },
+  { layer: 'VIIRS_SNPP_CorrectedReflectance_TrueColor', name: 'Suomi NPP', from: '2015-11-24' },
   { layer: 'MODIS_Terra_CorrectedReflectance_TrueColor', name: 'Terra', from: '2000-02-24' },
   { layer: 'MODIS_Aqua_CorrectedReflectance_TrueColor', name: 'Aqua', from: '2002-07-03' },
 ]
 export const FIRST_IMAGE = '2000-02-24'
 
 export interface EarthImage {
-  image: HTMLImageElement
+  image: HTMLImageElement | HTMLCanvasElement
   /** The day it shows. Today's picture is still being taken, so that one falls back to the last full day. */
   day: string
   satellite: string
   layer: string
+  /** Pictures that fill the strips this satellite missed, best first. */
+  spares: Source[]
+  /** Which of those show, in words. */
+  filled: string | null
+}
+
+const nextTo = (day: string, days: number) => new Date(noon(day).getTime() + days * 86_400_000).toISOString().slice(0, 10)
+/** Other satellites on the same day first, then the same places a day or two either side. */
+export function sparesFor(day: string, layer: string, last = today()): Source[] {
+  const on = (d: string) => (d > last ? [] : SATELLITES.filter((s) => d >= s.from).map((s) => ({ layer: s.layer, day: d })))
+  return [...on(day).filter((s) => s.layer !== layer), ...[-1, 1, -2, 2].flatMap((d) => on(nextTo(day, d)).slice(0, 2))].slice(0, 6)
+}
+export function filledText(day: string, used: Source[]): string | null {
+  const same = used.filter((s) => s.day === day).map((s) => SATELLITES.find((x) => x.layer === s.layer)!.name)
+  const far = Math.max(0, ...used.map((s) => Math.abs(daysBetween(day, s.day))))
+  const parts = [...(same.length ? [`${same.join(' and ')} on the same day`] : []), ...(far ? [far === 1 ? 'pictures taken a day before or after' : `pictures taken up to ${far} days before or after`] : [])]
+  return parts.length ? parts.join(', and from ') : null
 }
 
 function loadImage(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
@@ -61,9 +80,14 @@ export async function loadEarthImage(wanted: string, width: number, signal: Abor
 async function tryDay(day: string, width: number, signal: AbortSignal): Promise<EarthImage | null> {
   for (const satellite of SATELLITES.filter((s) => day >= s.from)) {
     try {
-      const url = `${WMS}&FORMAT=image/jpeg&WIDTH=${width}&HEIGHT=${width / 2}&LAYERS=${satellite.layer}&TIME=${day}`
-      const image = await loadImage(url, signal)
-      if (coverage(image) > 0.75) return { image, day, satellite: satellite.name, layer: satellite.layer }
+      const load = (s: Source, wide = width / 2) => loadImage(`${WMS}&FORMAT=image/jpeg&WIDTH=${wide}&HEIGHT=${wide / 2}&LAYERS=${s.layer}&TIME=${s.day}`, signal)
+      const image = await load({ layer: satellite.layer, day }, width)
+      if (coverage(image) <= 0.75) continue
+      const spares = sparesFor(day, satellite.layer)
+      // Judged between 54 degrees north and south, because nothing can fill the polar night.
+      const whole = await fillGaps(image, spares, (s) => load(s), [0.2, 0.8])
+      if (signal.aborted) return null
+      return { image: whole.image, day, satellite: satellite.name, layer: satellite.layer, spares: whole.used, filled: filledText(day, whole.used) }
     } catch {
       if (signal.aborted) return null
     }

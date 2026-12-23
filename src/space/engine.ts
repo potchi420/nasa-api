@@ -246,7 +246,7 @@ export class Space {
     }) as Vec
   }
 
-  setEarthPhoto(image: HTMLImageElement | null) { (this.globeOf('earth') as EarthGlobe).photo(image) }
+  setEarthPhoto(image: HTMLImageElement | HTMLCanvasElement | null) { (this.globeOf('earth') as EarthGlobe).photo(image) }
   setEarthOverlay(image: HTMLImageElement | null) { (this.globeOf('earth') as EarthGlobe).overlay(image) }
   setSunPhoto(image: HTMLImageElement | null) { (this.globeOf('sun') as SunGlobe).photo(image) }
   private globeOf(id: string): Globe {

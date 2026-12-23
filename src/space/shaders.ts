@@ -186,7 +186,7 @@ void main(){
   vec2 px = vec2(.0009, .0018);
   float least = min(brightness(vUv), min(min(brightness(vUv + vec2(px.x, 0.)), brightness(vUv - vec2(px.x, 0.))),
                                          min(brightness(vUv + vec2(0., px.y)), brightness(vUv - vec2(0., px.y)))));
-  float seen = smoothstep(.006, .028, least);
+  float seen = smoothstep(.006, .028, least) * texture2D(uDay, vUv).a;
   vec3 ground = mix(base * 1.25, day, seen * uMix);
   float share; vec3 close = patchAt(vUv, share);
   if (uMix > .5) { ground = mix(ground, close, share * smoothstep(.02, .06, max(close.r, max(close.g, close.b)))); } else ground = mix(ground, close * 1.25, share);

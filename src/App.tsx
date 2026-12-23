@@ -49,7 +49,7 @@ export default function App() {
   const failed = useSpace((s) => s.failed)
   const data = useDayData(day)
   const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[]; cosmic?: Cosmic }>({ flights: [], spacewalks: [], planets: [], stars: [] })
-  const [earthPhoto, setEarthPhoto] = useState<Loaded<{ satellite: string; day: string }>>({ status: 'loading' })
+  const [earthPhoto, setEarthPhoto] = useState<Loaded<{ satellite: string; day: string; filled: string | null }>>({ status: 'loading' })
   const [sunPhoto, setSunPhoto] = useState<Loaded<{ by: string; taken: string }>>({ status: 'loading' })
   const [over, setOver] = useState<'idle' | 'loading' | 'ready' | 'none' | 'failed'>('idle')
 
@@ -132,7 +132,7 @@ export default function App() {
       void loadEarthImage(day, wide, abort.signal).then((photo) => {
         if (abort.signal.aborted) return
         space.setEarthPhoto(photo?.image ?? null)
-        setState({ earthPhoto: photo && { layer: photo.layer, day: photo.day }, borrowClouds: !photo })
+        setState({ earthPhoto: photo && { layer: photo.layer, day: photo.day, spares: photo.spares }, borrowClouds: !photo })
         setEarthPhoto(photo ? { status: 'ready', data: photo } : { status: 'none' })
       })
     }, 350)
