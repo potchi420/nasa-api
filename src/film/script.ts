@@ -145,7 +145,7 @@ export function scenesOf(reel: Reel): Maker[] {
   }))
   out.push(() => {
     const real = reel.photo() ? `These are its real clouds, photographed ${isToday ? 'today' : 'that day'}. ` : ''
-    return shot('earth', isToday ? 'Earth right now' : 'Earth on your day', 4400, { title: isToday ? 'Earth, right now' : 'Earth on your day', text: `${real}${sinceThen(day, today())}` || 'Everyone you know is on it.' }, (s) => s.flyTo('earth', { duration: 4400 }), { drift: [0.045, 0, -0.004], orbits: true, until: reel.settled })
+    return shot('earth', isToday ? 'Earth right now' : 'Earth on your day', 4400, { title: isToday ? 'Earth, right now' : 'Earth on your day', text: `${real}${sinceThen(day, today())}` || 'Everyone you know is on it.' }, (s) => { for (const m of leads(reel.moments())) s.ready(m.focus); s.flyTo('earth', { duration: 4400 }) }, { drift: [0.045, 0, -0.004], orbits: true, until: reel.settled })
   })
   // The list can still change until the scene begins, so both ask for it again.
   for (const i of [0, 1]) out.push((space) => {

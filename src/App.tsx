@@ -48,6 +48,8 @@ export default function App() {
   const labels = useRef<HTMLDivElement>(null)
   const engine = useRef<Space | null>(null)
   const [space, setSpace] = useState<Space | null>(null)
+  /** Where a link points when that is not on the map yet. */
+  const late = useRef<string | null>(null)
   const [address] = useState(() => {
     const found = readAddress()
     // Known from the start, so that nothing is fetched for today first.
@@ -128,7 +130,7 @@ export default function App() {
       made.setInsets(...insetsFor(address.film ? 'film' : address.day ? 'day' : address.at ? 'object' : 'intro'), true)
       await made.start(address.day ?? today(), address.at ?? 'earth')
       if (gone) return
-      if (address.at && !made.exists(address.at)) select(address.at)
+      if (address.at && !made.exists(address.at)) { late.current = address.at; select(address.at) }
       if (address.land) void made.land(address.land, arrivalOn(address.land, address.day ?? today()))
       setSpace(made)
       // To poke at from the console while developing.
@@ -141,7 +143,12 @@ export default function App() {
   const bursts = useMemo(() => extra.cosmic?.bursts.filter(on(day)), [extra.cosmic, day])
   useEffect(() => {
     space?.setVisitors(day, ready(data.satellites) ? data.satellites.data : [], ready(data.asteroids) ? data.asteroids.data : [], bursts)
-  }, [space, day, data.satellites, data.asteroids, bursts])
+    // A link can point at one of these, and it is only there now.
+    const id = late.current
+    if (!space || !id || !space.exists(id)) return
+    late.current = null
+    if (getState().focus === 'earth' && day === address.day) select(id)
+  }, [space, day, data.satellites, data.asteroids, bursts, address, select])
 
   const pins = useMemo<Pin[]>(() => {
     const all: Pin[] = SITES.filter((s) => s.from <= day).map((s) => ({

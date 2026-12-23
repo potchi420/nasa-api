@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, AmbientLight, Matrix4, Quaternion, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, LineSegments, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
+  AdditiveBlending, AmbientLight, Matrix4, Quaternion, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, LineSegments, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, MeshStandardMaterial, Object3D, DoubleSide, PMREMGenerator,
 } from 'three'
 import type { Asteroid, SatelliteTrack } from '../../shared/types'
 import { SATELLITES } from '../../shared/satellites'
@@ -13,7 +13,7 @@ import type { Burst } from '../day/data'
 import { burstOf, deepBody, GALAXY_CENTRE, GALAXY_NORTH, loadDeep, loadGalaxies, type Deep } from './deep'
 import { asideOf, type Light, type SpotLook } from './volume'
 import { axesOf, deepGlobe, SPOT_SIZE } from './clouds'
-import { loadMap, makeGlobe, worldGlobe, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
+import { early, loadMap, makeGlobe, worldGlobe, worldsReady, prepare, tailKm, type EarthGlobe, type Globe, type SunGlobe } from './globes'
 import { hasCloseUp, loadPatch } from './closeup'
 import { allLight, glow, loadStars, LY, starAt, starBody, type Catalogue, type Star } from './stars'
 import { loadWorlds, mildZone, planeNorth, readWorlds, worldAt, worldBody, type Systems, type World } from './worlds'
@@ -31,6 +31,12 @@ const FARTHEST = 1.6e9 * LY
 /** Light-years from the Sun at which the planets shrink into it and the stars get names. */
 const STAR_SCALE = 0.03
 const YEAR_MS = 31_557_600_000
+/** The band around a star where water could stay liquid. */
+const zoneOf = (inner: number) => new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({
+  vertexShader: BALL_VERTEX, fragmentShader: ZONE_FRAGMENT, transparent: true, depthWrite: false, side: DoubleSide, uniforms: { uAlpha: { value: 0 }, uInner: { value: inner } },
+}))
+const zoneReady = early(() => [zoneOf(0.5)])
+
 const RANK: Record<Body['kind'], number> = { star: 0, planet: 1, distant: 2, deep: 2, exoplanet: 1, dwarf: 3, moon: 4, comet: 5, craft: 6, asteroid: 7, flyby: 8, satellite: 9 }
 /** How far a planet's own gravity rules, in km: inside it a craft's path is drawn around the planet. */
 const REACH: Record<string, number> = { mercury: 2e5, venus: 1e6, earth: 2.2e6, mars: 1e6, jupiter: 3e7, saturn: 3e7, uranus: 2e7, neptune: 2e7, pluto: 3e6 }
@@ -155,7 +161,7 @@ export class Space {
       if (aside) this.renderer.setRenderTarget(this.apart)
       const done = this.renderer.compileAsync(o, this.camera, this.scene)
       this.renderer.setRenderTarget(null)
-      return done
+      return done.then(() => this.upload(o))
     })
     // Looking for mistakes in shaders makes the page wait for each of them.
     this.renderer.debug.checkShaderErrors = import.meta.env.DEV
@@ -323,6 +329,18 @@ export class Space {
       return { pin, el }
     })
     this.dirty = true
+  }
+
+  /** Sends the pictures on a model to the graphics card one frame at a time, so that no frame has to wait for all of them. */
+  private async upload(o: Object3D) {
+    const pictures = new Set<Texture>()
+    o.traverse((part) => {
+      for (const m of [(part as Mesh).material ?? []].flat()) if (m instanceof MeshStandardMaterial) for (const t of [m.map, m.normalMap, m.roughnessMap, m.metalnessMap, m.emissiveMap, m.aoMap]) if (t?.image) pictures.add(t)
+    })
+    for (const t of pictures) {
+      await new Promise(requestAnimationFrame)
+      this.renderer.initTexture(t)
+    }
   }
 
   /** What metal mirrors: a hard Sun, a soft blue glow from below and otherwise black space. */
@@ -510,9 +528,7 @@ export class Space {
     }
     if (!this.worldsOf(star).length) return
     const [inner, outer] = mildZone(allLight(this.catalogue!.absolute[info.row], this.catalogue!.colour[info.row]))
-    this.zone = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({
-      vertexShader: BALL_VERTEX, fragmentShader: ZONE_FRAGMENT, transparent: true, depthWrite: false, side: DoubleSide, uniforms: { uAlpha: { value: 0 }, uInner: { value: inner / outer } },
-    }))
+    this.zone = zoneOf(inner / outer)
     this.zone.scale.setScalar(outer * AU)
     this.zone.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), new Vector3(...planeNorth(star)))
     this.zone.frustumCulled = false
@@ -960,6 +976,7 @@ export class Space {
   /** Fetches what a coming flight will need, so it doesn't stutter on arrival. */
   ready(id: string) {
     if (!(this.nodes.get(id) ?? this.star(id))) return
+    if (this.worldsOf(id).length) { worldsReady(); zoneReady() }
     const globe = this.globeOf(id)
     if (globe.load) globe.load()
     else void this.renderer.compileAsync(globe.root, this.camera, this.scene)

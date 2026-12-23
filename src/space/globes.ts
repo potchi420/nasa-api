@@ -475,22 +475,24 @@ function model(body: Body): Globe {
     const holder = new Group()
     holder.add(object)
     holder.scale.setScalar(k)
-    root.add(holder)
     object.traverse((o) => {
       const mesh = o as Mesh
       for (const material of [mesh.material].flat() as MeshStandardMaterial[]) if (material?.isMeshStandardMaterial) finish(material, Boolean(mesh.geometry.attributes.uv))
     })
-    wake()
+    // It appears once its shaders are made, because making them while drawing stops everything for a second.
+    void compile(holder, false).then(() => { root.add(holder); wake() })
+  }
+  const load = () => {
+    if (asked) return
+    asked = true
+    const file = body.model === 'iss' && sharp ? 'iss-hi' : body.model
+    if (file) gltf.load(`/models/${file}.glb`, (g) => place(g.scene), undefined, () => place(standIn(body.id !== 'new-horizons')))
+    else place(body.id === 'sputnik1' ? sputnik() : standIn(body.id !== 'new-horizons'))
   }
   return {
-    root,
+    root, load,
     update({ rel, sun, px, seconds }) {
-      if (!asked && px > 2) {
-        asked = true
-        const file = body.model === 'iss' && sharp ? 'iss-hi' : body.model
-        if (file) gltf.load(`/models/${file}.glb`, (g) => place(g.scene), undefined, () => place(standIn(body.id !== 'new-horizons')))
-        else place(body.id === 'sputnik1' ? sputnik() : standIn(body.id !== 'new-horizons'))
-      }
+      if (px > 2) load()
       root.position.set(...rel)
       if (body.id === 'webb') {
         // The sunshield always faces the Sun, and the telescope behind it looks out sideways.
@@ -579,6 +581,9 @@ export function worldGlobe(w: World, starColour: string): Globe {
     },
   }
 }
+
+/** The shaders all planets of other stars share. */
+export const worldsReady = early(() => [worldGlobe({ name: '', radius: 1 } as World, '#ffffff').root])
 
 export function makeGlobe(body: Body): Globe {
   if (body.kind === 'distant') return farSun(body)
