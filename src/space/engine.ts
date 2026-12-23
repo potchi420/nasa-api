@@ -1,5 +1,5 @@
 import {
-  AdditiveBlending, AmbientLight, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, LineSegments, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
+  AdditiveBlending, AmbientLight, Matrix4, Quaternion, PlaneGeometry, BufferAttribute, BufferGeometry, Color, DirectionalLight, DynamicDrawUsage, LineSegments, Mesh, PerspectiveCamera, Points, Scene, ShaderMaterial, SphereGeometry, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, BackSide, LinearFilter, MeshBasicMaterial, DoubleSide, PMREMGenerator,
 } from 'three'
 import type { Asteroid, SatelliteTrack } from '../../shared/types'
 import { SATELLITES } from '../../shared/satellites'
@@ -21,6 +21,9 @@ import { loadPaths, pathAt, pathSpan } from './paths'
 import { GALAXY_FRAGMENT, GALAXY_VERTEX, ZONE_FRAGMENT, BALL_VERTEX, BUBBLE_FRAGMENT, BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX, STREAK_FRAGMENT, STREAK_VERTEX } from './shaders'
 import { FIRST_TIME, getState, LAST_TIME, momentOf, reducedMotion, setState, type Pin } from './store'
 import { Orbit, Path } from './trails'
+import type { Ground } from '../ground/ground'
+import type { Plan } from '../ground/layers'
+import { frameAt, type LandingSite } from '../ground/sites'
 
 const FOV = 40
 const HALF_TAN = Math.tan((FOV * Math.PI) / 360)
@@ -50,6 +53,7 @@ interface Node {
   orbit?: Orbit
   path?: Path
 }
+interface Landing { site: LandingSite; ready: boolean; since: number }
 interface Flight {
   from: Vec; fromNode: string; to: string; start: number; duration: number
   r0: number; r1: number; w0: number; w1: number; span: number; length: number
@@ -63,6 +67,8 @@ export interface Aim {
   duration?: number
   /** Moment in time to arrive at. The clock runs there during the flight. */
   when?: number
+  /** This flight ends in a landing. */
+  landing?: boolean
   /** For a satellite: arrive at a moment of this day when the ground below it is in daylight. */
   sunlit?: boolean
 }
@@ -183,6 +189,7 @@ export class Space {
 
   dispose() {
     this.stopped = true
+    this.drop()
     this.frames.clear()
     cancelAnimationFrame(this.frame)
     this.abort.abort()
@@ -445,7 +452,7 @@ export class Space {
   /** Tens of thousands of real galaxies, fetched the first time anyone leaves ours. */
   private drawGalaxies(eye: Vec) {
     const far = length(eye) / LY
-    this.backdrop.material.uniforms.uFade.value = 1 - smooth(4000, 24_000, far)
+    this.backdrop.material.uniforms.uFade.value = (1 - smooth(4000, 24_000, far)) * this.veil
     if (far > 20_000 && !this.galaxiesAsked) {
       this.galaxiesAsked = true
       void loadGalaxies().then((g) => {
@@ -621,7 +628,7 @@ export class Space {
       const u = this.starPoints.material.uniforms
       u.uEye.value.set(eye[0] / LY, eye[1] / LY, eye[2] / LY)
       u.uLift.value = 5.5 * smooth(0.5, 60, this.distance / LY)
-      u.uFade.value = 1 - smooth(2500, 15_000, far)
+      u.uFade.value = (1 - smooth(2500, 15_000, far)) * this.veil
       this.starPoints.visible = far < 15_000
     }
     // Everything sent out on the chosen day has got this far by now.
@@ -718,7 +725,9 @@ export class Space {
     return (radius / HALF_TAN / room) * (body.id === 'saturn' ? 1.25 : this.deep.get(body.id)?.kind === 'home' ? 1.42 : this.deep.get(body.id)?.shape ? 1.12 : 1.45)
   }
 
-  flyTo(id: string, aim: Aim = {}) {
+  flyTo(id: string, aim: Aim = {}): void {
+    if (this.grounded) return aim.instant ? (this.drop(), this.flyTo(id, aim)) : this.leave(() => this.flyTo(id, aim))
+    if (this.landing && !aim.landing) this.drop()
     const node = this.nodes.get(id) ?? this.star(id)
     if (!node?.here) return
     if (this.systems.has(id)) this.openSystem(id)
@@ -806,15 +815,143 @@ export class Space {
     return best
   }
 
+  // ---- Standing on the ground ----
+
+  /** The ground being flown to or stood on. */
+  ground: Ground | null = null
+  /** On the way there, but still over the globe. */
+  private landing: Landing | null = null
+  /** The camera belongs to the ground. */
+  private grounded: boolean = false
+  /** How much of the stars is left to see: daylight drowns them. */
+  private veil = 1
+  private marks: HTMLSpanElement[] = []
+
+  /** Flies to a site and goes down to stand there at a moment in time. */
+  async land(site: LandingSite, when: number) {
+    if (this.grounded && this.ground?.site.id === site.id) return this.goTo(when)
+    if (this.grounded) return this.leave(() => void this.land(site, when))
+    this.drop()
+    const landing: Landing = { site, ready: false, since: Infinity }
+    this.landing = landing
+    setState({ landed: { site: site.id, stage: 'going' }, pin: null, rate: 1 })
+    const code = import('../ground/ground'), plan = fetch(`/ground/${site.id}.json`).then((r) => { if (!r.ok) throw new Error('No ground'); return r.json() as Promise<Plan> })
+    const { up } = frameAt(site, when), body = this.nodes.get(site.body)!.body
+    this.flyTo(site.body, { direction: up, distance: body.radiusKm + (site.body === 'mars' ? 500 : 300), when, landing: true })
+    try {
+      const [{ Ground }, map] = await Promise.all([code, plan])
+      if (this.landing !== landing) return
+      this.ground = new Ground(this.renderer, site, map, this.sharp, reducedMotion())
+      this.ground.onUp = () => this.leave()
+      this.ground.layers.aim(...this.ground.spot(when))
+      await this.ground.ready.catch(() => { /* The ground is worth seeing without its models. */ })
+      landing.ready = true
+      landing.since = performance.now()
+    } catch {
+      if (this.landing !== landing) return
+      this.drop()
+      setState({ landed: { site: site.id, stage: 'failed' } })
+    }
+    this.touch()
+  }
+
+  /** Which way the ground view has to be turned to match the way space is held. */
+  private levelYaw(site: LandingSite) { const { east, south } = frameAt(site, this.time); return Math.atan2(-east[1], -south[1]) }
+
+  private touchDown() {
+    const l = this.landing, g = this.ground
+    if (!l?.ready || !g || this.grounded || this.flight || this.warp) return
+    // Wait for the wide pictures, but not forever.
+    if (!g.layers.settled(3) && performance.now() - l.since < 8000) return
+    this.grounded = true
+    this.landing = null
+    g.descend(this.clock, this.levelYaw(l.site), this.time, this.here(g, scale(this.nodes.get(l.site.body)!.at, -1)), this.room())
+    setState({ landed: { site: l.site.id, stage: 'down' } })
+    this.marks = l.site.landmarks.map((m) => { const el = document.createElement('span'); el.className = 'landmark'; el.textContent = m.name; this.labels.append(el); return el })
+  }
+
+  /** Takes off, and goes on to something else if asked. */
+  leave(then?: () => void) {
+    const g = this.ground
+    if (!g || !this.grounded) { this.drop(); return then?.() }
+    setState({ landed: { site: g.site.id, stage: 'up' } })
+    g.ascend(this.clock, this.levelYaw(g.site), () => {
+      const { up } = frameAt(g.site, this.time), node = this.nodes.get(g.site.body)!
+      this.drop()
+      this.anchor = node.at
+      this.pivot = [0, 0, 0]
+      this.yaw = Math.atan2(up[0], up[2])
+      this.pitch = Math.asin(up[1])
+      if (then) then(); else this.flyTo(g.site.body, { direction: up })
+    }, then ? 3500 : 6500)
+    this.touch()
+  }
+
+  /** Puts the ground away at once. */
+  private drop() {
+    this.landing = null
+    this.grounded = false
+    this.veil = 1
+    this.ground?.dispose()
+    this.ground = null
+    this.marks.forEach((el) => el.remove())
+    this.marks = []
+    if (getState().landed) setState({ landed: null })
+  }
+
+  /** A direction in space, as east, up and south where you stand. */
+  private here(g: Ground, v: Vec): Vec { const { east, up, south } = g.pose(), u = unit(v); return [dot(u, east), dot(u, up), dot(u, south)] }
+  /** Turns the view on the ground to something in the sky. False when it is below the horizon. */
+  lookUp(id: string): boolean {
+    const g = this.ground, node = this.nodes.get(id)
+    if (!g || !node) return false
+    const v = this.here(g, sub(node.at, this.nodes.get(g.site.body)!.at))
+    if (v[1] < 0.01) return false
+    g.lookAt(v)
+    this.touch()
+    return true
+  }
+  /** How high something stands above the ground's horizon, in degrees. */
+  heightOf(id: string): number { const g = this.ground, node = this.nodes.get(id); return g && node ? Math.asin(clamp(this.here(g, sub(node.at, this.nodes.get(g.site.body)!.at))[1], -1, 1)) * 57.2958 : -90 }
+
+  private turned = new Quaternion()
+  private basis = new Matrix4()
+  /** The same as steering, but from the ground. Returns where the eye is. */
+  private stand(g: Ground, dt: number): Vec {
+    g.update(this.clock, dt, this.time)
+    const { east, up, south, at } = g.pose()
+    this.basis.set(east[0], up[0], south[0], 0, east[1], up[1], south[1], 0, east[2], up[2], south[2], 0, 0, 0, 0, 1)
+    this.camera.quaternion.copy(this.turned.setFromRotationMatrix(this.basis)).multiply(g.camera.quaternion)
+    this.anchor = this.nodes.get(g.site.body)!.at
+    this.distance = this.goal = length(at)
+    this.lens = HALF_TAN + (0.5 - HALF_TAN) * g.lens
+    this.rush = this.flow = 0
+    this.veil = g.veil
+    return add(this.anchor, at)
+  }
+
+  private placeMarks(g: Ground) {
+    const on = getState().labels, taken: { x: number; y: number }[] = []
+    g.placeMarks(...(this.size as [number, number])).forEach((m, i) => {
+      const el = this.marks[i]
+      // From high up they all sit on one spot, and then one name is enough.
+      const free = m.show && !taken.some((t) => Math.abs(t.x - m.x) < 130 && Math.abs(t.y - m.y) < 20)
+      if (free) taken.push(m)
+      el.style.visibility = on && free ? 'visible' : 'hidden'
+      if (free) el.style.transform = `translate(${Math.round(m.x)}px, ${Math.round(m.y)}px)`
+    })
+  }
+
   zoom(factor: number) {
+    if (this.grounded) { this.ground!.zoom(factor); return this.touch() }
     const body = this.nodes.get(getState().focus)!.body
     this.goal = clamp(this.goal * factor, this.smallest(body), FARTHEST)
     this.touch()
   }
-  orbitBy(yaw: number, pitch: number) { this.spin[0] += yaw; this.spin[1] += pitch; this.touch() }
+  orbitBy(yaw: number, pitch: number) { if (this.grounded) { this.ground!.drag(-yaw * 160, pitch * 160, false); return this.touch() } this.spin[0] += yaw; this.spin[1] += pitch; this.touch() }
 
   /** Lets a film take over: names go, and orbits show only when it wants them. Null gives everything back. */
-  setFilm(film: { orbits: boolean } | null) { this.film = film; if (!film) this.setDrift([0, 0, 0]); this.touch() }
+  setFilm(film: { orbits: boolean } | null) { if (film) this.drop(); this.film = film; if (!film) this.setDrift([0, 0, 0]); this.touch() }
   /** Keeps the camera moving slowly instead of standing still. */
   setDrift(drift: Drift) { this.driftGoal = reducedMotion() ? [0, 0, 0] : drift; this.touch() }
   /** Stops the clock behind flights and time, and starts it again. You can still look around. */
@@ -883,7 +1020,7 @@ export class Space {
     if (this.stopped) return
     this.frame = requestAnimationFrame(this.loop)
     const { playing, rate } = getState()
-    const lively = this.flight || this.warp || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1) || this.drift.some((d) => Math.abs(d) > 1e-5) || this.driftGoal.some((d) => d !== 0)
+    const lively = this.flight || this.warp || this.landing || (this.grounded && this.ground!.lively) || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1) || this.drift.some((d) => Math.abs(d) > 1e-5) || this.driftGoal.some((d) => d !== 0)
     // At rest nothing moves faster than the hands of a clock, so half the frames are enough.
     if (!lively && !this.dirty && now - this.last < (playing ? 32 : 250)) return
     this.render(now, lively ? 1 : 0)
@@ -913,10 +1050,17 @@ export class Space {
     this.speed += ((dt ? Math.abs(this.time - before) / dt : 0) - this.speed) * 0.25
 
     const was = this.anchor, back = this.distance
-    this.steer(now, dt, passed)
-    this.feel(dt, was, back)
+    let eye: Vec, g = this.grounded ? this.ground : null
     const dir = this.direction()
-    const eye: Vec = [this.anchor[0] + dir[0] * this.distance, this.anchor[1] + dir[1] * this.distance, this.anchor[2] + dir[2] * this.distance]
+    if (g) eye = this.stand(g, passed)
+    // Take-off may have ended in this very frame.
+    g = this.grounded ? this.ground : null
+    if (!g) {
+      this.steer(now, dt, passed)
+      this.feel(dt, was, back)
+      Object.assign(dir, this.direction())
+      eye = [this.anchor[0] + dir[0] * this.distance, this.anchor[1] + dir[1] * this.distance, this.anchor[2] + dir[2] * this.distance]
+    }
     const slide = Math.min(1, passed * (this.film ? 0.0022 : 0.008))
     this.insets.x += (this.insets.right - this.insets.x) * slide
     this.insets.y += (this.insets.bottom - this.insets.y) * slide
@@ -925,11 +1069,18 @@ export class Space {
     this.camera.far = Math.max(1e12, this.distance * 60)
     this.camera.fov = (Math.atan(this.lens) * 360) / Math.PI
     this.camera.setViewOffset(w, h, this.insets.x / 2, this.insets.y / 2, w, h)
-    this.camera.lookAt(-dir[0], -dir[1], -dir[2])
+    if (!g) this.camera.lookAt(-dir[0], -dir[1], -dir[2])
     this.camera.updateMatrixWorld()
 
-    this.draw(eye, now / 1000)
-    this.renderer.render(this.scene, this.camera)
+    this.draw(eye!, now / 1000)
+    if (g) {
+      const at = this.nodes.get(g.site.body)!.at, globe = this.nodes.get(g.site.body)!.globe
+      if (globe && g.hidesGlobe) globe.root.visible = false
+      this.renderer.render(this.scene, this.camera)
+      g.draw(this.here(g, scale(at, -1)), this.here(g, sub(this.nodes.get('earth')!.at, at)), this.camera.projectionMatrix)
+      this.placeMarks(g)
+    } else this.renderer.render(this.scene, this.camera)
+    if (this.landing) this.touchDown()
     for (const f of this.frames) f(this.time, this.speed)
     if (this.tick % 8 === 0) this.pickStars()
     if (this.tick++ % 12 === 0) { this.report(); this.lookCloser(now) }
@@ -963,7 +1114,7 @@ export class Space {
     }
     const { playing, rate } = getState()
     // While time races the ground slides away faster than pictures arrive.
-    if (!near || this.flight || this.warp || (playing && Math.abs(rate) > 60) || now - this.closeAt < 500 || Math.abs(this.goal / this.distance - 1) > 0.02) return
+    if (!near || this.grounded || this.landing || this.flight || this.warp || (playing && Math.abs(rate) > 60) || now - this.closeAt < 500 || Math.abs(this.goal / this.distance - 1) > 0.02) return
     const { lat, lon } = latLon(node.axes!, this.direction())
     const view = Math.atan(HALF_TAN * Math.hypot(1, this.size[0] / this.size[1]))
     const reach = height * Math.sin(view)
@@ -1032,7 +1183,7 @@ export class Space {
   }
 
   private draw(eye: Vec, seconds: number) {
-    const { focus } = getState(), orbits = this.film ? this.film.orbits : getState().orbits
+    const { focus } = getState(), orbits = this.grounded ? false : this.film ? this.film.orbits : getState().orbits
     const earth = this.nodes.get('earth')!.at
     const sunAt = sub([0, 0, 0], eye)
     this.light.position.set(...unit(sub([0, 0, 0], this.anchor)))
@@ -1094,7 +1245,7 @@ export class Space {
         // A film has room for the planets' own paths only, but those may shine.
         node.orbit.update(this.time, parent ? parent.rel : sunAt, orbits && (!this.film || !parent || body.kind === 'exoplanet') ? film * near * outer * (body.kind === 'exoplanet' ? 1 : 1 - smooth(4e10, 2.2e11, home)) * (parent ? 0.75 : 1) : 0)
       }
-      if (node.path && parent) node.path.update(this.time, parent.rel, !this.film && (orbits || focus === body.id) ? smooth(0.05, 3, far) * (focus === body.id ? 1 : 0.55) * (1 - smooth(3e7, 9e7, length(parent.rel))) : 0)
+      if (node.path && parent) node.path.update(this.time, parent.rel, !this.film && !this.grounded && (orbits || focus === body.id) ? smooth(0.05, 3, far) * (focus === body.id ? 1 : 0.55) * (1 - smooth(3e7, 9e7, length(parent.rel))) : 0)
     }
     this.dots.geometry.setDrawRange(0, count)
     const host = this.system && this.nodes.get(this.system)
@@ -1163,6 +1314,7 @@ export class Space {
       Number(b.body.id === focus) - Number(a.body.id === focus) || RANK[a.body.kind] - RANK[b.body.kind] || (this.chosen.get(a.body.id) ?? 99) - (this.chosen.get(b.body.id) ?? 99) || b.body.radiusKm - a.body.radiusKm)
     // Anything large enough hides the names behind it.
     const walls = order.filter((n) => n.here && !n.body.sizeM && n.body.kind !== 'deep' && n.body.radiusKm / length(n.rel) > 0.015)
+    const skyward = this.ground && this.grounded ? this.ground.pose().up : [0, 1, 0] as Vec
     const covered = (node: Node) => {
       const far = length(node.rel), line = unit(node.rel)
       return walls.some((wall) => {
@@ -1178,7 +1330,8 @@ export class Space {
       let show = on && node.x > -20 && node.x < w && node.y > 0 && node.y < h
       if (show && parent) show = Math.hypot(node.x - parent.x, node.y - parent.y) > Math.max(20, parent.px * 1.02) || (body.id === focus)
       if (show && parent && (body.kind === 'satellite' || body.kind === 'flyby')) show = length(parent.rel) < (body.kind === 'satellite' ? 9e5 : 6e7) || body.id === focus
-      if (show && covered(node)) show = false
+      if (show && (this.grounded ? !/^(star|planet|moon)$/.test(body.kind) || body.id === focus || dot(node.rel, skyward) < length(node.rel) * 0.004 : covered(node))) show = false
+      if (show && this.veil < 0.5 && body.kind === 'distant') show = false
       if (show && node.px > 60) show = false
       if (show && cloud && body.kind !== 'deep' && Math.hypot(node.x - cloud.x, node.y - cloud.y) < cloud.px) show = false
       const lift = Math.max(7, node.px * 0.75 + 5)
@@ -1201,6 +1354,7 @@ export class Space {
   private placePins() {
     const crowd: number[][] = []
     for (const { pin, el } of this.pins) {
+      if (this.grounded) { el.style.visibility = 'hidden'; continue }
       const node = this.nodes.get(pin.body)
       let show = false, x = 0, y = 0, quiet = false, left = false, rel: Vec | null = null, out = 0
       if (node?.here && pin.spot) { if (node.px > 110) { rel = add(node.rel, this.inside(node, pin.spot)); out = pin.look ? (SPOT_SIZE[pin.look as SpotLook] * node.px * length(node.rel)) / length(rel) : 0 } }
@@ -1289,6 +1443,7 @@ export class Space {
 
   private click(x: number, y: number) {
     if (this.film) return this.onTap?.()
+    if (this.grounded) return this.ground!.tap((x / this.size[0]) * 2 - 1, 1 - (y / this.size[1]) * 2)
     const node = this.pick(x, y)
     if (!node) return
     if (node.body.id !== getState().focus) return this.onSelect?.(node.body.id)
@@ -1312,6 +1467,7 @@ export class Space {
     }
     const at = (e: PointerEvent): [number, number] => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top] }
     on('pointerdown', (e) => {
+      this.ground?.halt()
       if (e.currentTarget === canvas) canvas.setPointerCapture(e.pointerId)
       this.pointers.set(e.pointerId, at(e))
       if (this.pointers.size === 1) this.moved = 0
@@ -1321,7 +1477,7 @@ export class Space {
     })
     on('pointermove', (e) => {
       const old = this.pointers.get(e.pointerId), now = at(e)
-      if (!old) { if (e.pointerType === 'mouse' && e.currentTarget === canvas) canvas.style.cursor = this.pick(...now) ? 'pointer' : 'grab'; return }
+      if (!old) { if (e.pointerType === 'mouse' && e.currentTarget === canvas) canvas.style.cursor = !this.grounded && this.pick(...now) ? 'pointer' : 'grab'; return }
       this.pointers.set(e.pointerId, now)
       this.moved += Math.hypot(now[0] - old[0], now[1] - old[1])
       // From here on it is a drag, and no longer a click on a name.
@@ -1335,6 +1491,7 @@ export class Space {
         this.pinch = gap
         return
       }
+      if (this.grounded) return this.ground!.drag(now[0] - old[0], now[1] - old[1], true)
       // Close to the ground a drag should move the surface under the finger, not spin the globe.
       const node = this.nodes.get(getState().focus)
       const pace = (node && !node.body.sizeM && node.body.kind !== 'deep' ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.02, 1) : 1) * 0.0052
@@ -1358,7 +1515,9 @@ export class Space {
     }, false)
     on('keydown', (e) => {
       const turn: Record<string, [number, number]> = { ArrowLeft: [-0.02, 0], ArrowRight: [0.02, 0], ArrowUp: [0, 0.015], ArrowDown: [0, -0.015] }
-      if (turn[e.key]) this.orbitBy(...turn[e.key])
+      const step: Record<string, [number, number]> = { w: [1, 0], s: [-1, 0], a: [0, -1], d: [0, 1] }, stride = !e.ctrlKey && !e.metaKey && !e.altKey && step[e.key.toLowerCase()]
+      if (this.grounded && stride) { this.ground!.walk(...stride); this.touch() }
+      else if (turn[e.key]) this.orbitBy(...turn[e.key])
       else if (e.key === '+' || e.key === '=') this.zoom(0.75)
       else if (e.key === '-') this.zoom(1.33)
       else return

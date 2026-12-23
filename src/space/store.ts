@@ -49,6 +49,8 @@ export interface SpaceState {
   /** The recording and the music that are playing. */
   hearing: SoundId | null
   music: SoundId | null
+  /** The place you are landing on, standing on or leaving. */
+  landed: { site: string; stage: 'going' | 'down' | 'up' | 'failed' } | null
 }
 
 export const RATES = [
@@ -63,7 +65,7 @@ const remembered = (key: string) => { try { return localStorage.getItem(key) } c
 let state: SpaceState = {
   day: today(), focus: 'earth', distance: 0, playing: true, rate: 1, ready: false, failed: false, overlay: 'none', sunView: 'gold',
   labels: true, orbits: true, light: 'photo', pin: null, nearby: [], earthPhoto: null, borrowClouds: false,
-  sound: remembered('sound') !== 'off', volume: Math.min(1, Math.max(0.05, Number(remembered('volume') ?? 0.8) || 0.8)), hearing: null, music: null,
+  sound: remembered('sound') !== 'off', volume: Math.min(1, Math.max(0.05, Number(remembered('volume') ?? 0.8) || 0.8)), hearing: null, music: null, landed: null,
 }
 const listeners = new Set<() => void>()
 

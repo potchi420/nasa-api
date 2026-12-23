@@ -75,6 +75,9 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 .tag-star, .tag-planet { font-weight: 650; font-size: 0.875rem; color: var(--color-moon); }
 .tag-satellite, .tag-flyby { font-size: 0.78rem; color: var(--c); }
 .tag.on { color: var(--color-sun); }
+.landmark { position: absolute; top: 0; left: 0; visibility: hidden; white-space: nowrap; margin: -1.9rem 0 0 0; padding-left: 0.4rem; border-left: 1px solid #fff; height: 1.9rem; font: 600 0.85rem/1 var(--font-sans); color: #fff; text-shadow: 0 0 3px var(--color-ink), 0 0 6px rgb(7 8 15 / 0.9), 0 0 10px rgb(7 8 15 / 0.7); }
+/* A bright sky would swallow the menu. */
+.top-shade { position: absolute; inset: 0 0 auto; height: 7rem; pointer-events: none; background: linear-gradient(rgb(7 8 15 / 0.94), rgb(7 8 15 / 0.82) 52%, transparent); }
 .pin { width: 0; height: 0; z-index: 1; }
 .pin::before { content: ''; position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--color-moon); border: 2px solid var(--color-ink); }
 .pin::after { content: ''; position: absolute; inset: -14px; }

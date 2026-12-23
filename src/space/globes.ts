@@ -1,14 +1,15 @@
 import {
   AdditiveBlending, BackSide, Box3, BoxGeometry, BufferGeometry, CylinderGeometry, CanvasTexture, Color, DataTexture, DoubleSide, Group, LinearFilter, Matrix3, Matrix4, Mesh, MeshStandardMaterial, Object3D,
-  PlaneGeometry, Quaternion, RepeatWrapping, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Texture, TextureLoader, Vector3, Vector4,
+  HalfFloatType, DataUtils, PlaneGeometry, Quaternion, RedFormat, RepeatWrapping, RingGeometry, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, SRGBColorSpace, Texture, TextureLoader, Vector3, Vector4,
 } from 'three'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import type { Body } from './bodies'
 import type { Patch } from './closeup'
 import { type Axes, AU, cross, dot, length, unit, type Vec } from './ephemeris'
-import { getState } from './store'
+import { getState, reducedMotion } from './store'
 import type { Light } from './volume'
+import { cloudsOn, windAt, type CloudMap } from './weather'
 import { lookOf, lot, PAINT, type Look, type World } from './worlds'
 import { WORLD_FRAGMENT, FAR_SUN_FRAGMENT, AIR_FRAGMENT, BALL_VERTEX, BODY_FRAGMENT, CORONA_FRAGMENT, EARTH_FRAGMENT, RING_FRAGMENT, SUN_FRAGMENT, TAIL_FRAGMENT, TAIL_VERTEX } from './shaders'
 
@@ -64,6 +65,17 @@ function dress(texture: Texture) {
   return texture
 }
 export const loadMap = (url: string, done: (t: Texture) => void) => void loader.load(url, (t) => { done(dress(t)); wake() })
+/** Any picture, at half size on weaker devices when it is large. */
+const loadFitting = (url: string, done: (t: Texture) => void) => loadMap(url, (t) => {
+  const image = t.image as HTMLImageElement
+  if (sharp || image.width <= 2048) return done(t)
+  const canvas = document.createElement('canvas')
+  canvas.width = 2048
+  canvas.height = 1024
+  canvas.getContext('2d')!.drawImage(image, 0, 0, 2048, 1024)
+  t.dispose()
+  done(dress(new CanvasTexture(canvas)))
+})
 /** Maps of numbers rather than colours, shrunk for weaker devices. */
 function loadData(url: string, done: (t: Texture) => void) {
   loader.load(url, (loaded) => {
@@ -92,10 +104,24 @@ function turn(object: Object3D, axes: Axes) {
 }
 const FLATTENING: Record<string, number> = { jupiter: 0.935, saturn: 0.902, uranus: 0.977, neptune: 0.983 }
 /** Larger maps, fetched when the planet fills enough of the view to show them. */
-const SHARPER = new Set(['moon', 'mars', 'jupiter'])
+const SHARPER = new Set(['moon', 'mars', 'mercury', 'venus'])
 /** Lowest point and height range in km, from the laser altimeters of LRO and Mars Global Surveyor. */
 const TERRAIN: Record<string, [number, number]> = { moon: [-8.813, 19.453], mars: [-8.247, 29.396] }
-const FLOW: Record<string, number> = { jupiter: 0.55, saturn: 1, neptune: 0.5 }
+const FLOW: Record<string, number> = { jupiter: 0.55, saturn: 0.8, neptune: 0.7, uranus: 0.2 }
+/** How far around the planet the wind at each latitude carries a cloud while its picture is shown. */
+function windsOf(body: Body): Texture {
+  const rows = 256, out = new Uint16Array(rows)
+  for (let i = 0; i < rows; i++) {
+    const lat = ((i + 0.5) / rows - 0.5) * 180
+    // 600 times faster than it is, over 90 seconds. Only half as much where winds are strongest, so the map does not smear.
+    const share = (windAt(body.id, lat) * 600 * 90) / (2 * Math.PI * body.radiusKm * 1000 * Math.max(0.2, Math.cos((lat * Math.PI) / 180)))
+    out[i] = DataUtils.toHalfFloat(share / (1 + Math.abs(share) * 25))
+  }
+  const t = new DataTexture(out, 1, rows, RedFormat, HalfFloatType)
+  t.minFilter = t.magFilter = LinearFilter
+  t.needsUpdate = true
+  return t
+}
 /** Colour of the air at the edge of the disc by day, and at dusk. */
 const SHELL: Record<string, [string, string, number]> = {
   venus: ['#6b5a34', '#7a4a20', 1.02], mars: ['#6a4530', '#35506e', 1.018], titan: ['#7a4d1c', '#3a3a70', 1.06], jupiter: ['#30281f', '#2a1c14', 1.008],
@@ -135,7 +161,7 @@ function plain(body: Body): Globe {
     uRough: { value: body.texture || body.id === 'uranus' ? 0 : 0.9 }, uColor: { value: new Color(body.color) }, uFlow: { value: FLOW[body.id] ?? 0 }, uTime: { value: 0 },
     uSun: { value: new Vector3() }, uNorth: { value: new Vector3(0, 1, 0) }, uCenter: { value: new Vector3() }, uRings: { value: blank as Texture },
     uSlope: { value: blank as Texture }, uHeight: { value: blank as Texture }, uHasSlope: { value: 0 }, uLift: { value: new Vector3(0, 0, body.radiusKm) },
-    uSunL: { value: new Vector3() }, uTurn: { value: new Matrix3() }, ...noPatch(),
+    uSunL: { value: new Vector3() }, uTurn: { value: new Matrix3() }, uWind: { value: FLOW[body.id] ? windsOf(body) : blank as Texture }, uStorm: { value: new Vector4() }, ...noPatch(),
   }
   const r = body.radiusKm
   const ball = new Mesh(terrain ? TERRAIN_BALL : r > 1000 ? FINE_BALL : BALL, new ShaderMaterial({ vertexShader: BALL_VERTEX, fragmentShader: BODY_FRAGMENT, uniforms, defines: terrain ? { TERRAIN: 1 } : {} }))
@@ -164,11 +190,30 @@ function plain(body: Body): Globe {
     uniforms.uHasMap.value = 1
   }
   let asked = false, sharper = false, raised = false
+  // The giants wear the map from nearest to the day, once the day has stood still for a moment.
+  const weather = cloudsOn(body.id, '2020-01-01') !== undefined
+  let wanted: CloudMap | undefined, since = 0, worn = ''
+  const change = (px: number) => {
+    const map = cloudsOn(body.id, getState().day)!
+    if (map !== wanted) { wanted = map; since = performance.now(); if (worn) setTimeout(wake, 450) }
+    const large = map.file === 'jupiter' && sharp && px > 220, name = map.file ? `${map.file}${large ? '-hi' : ''}` : 'none'
+    if (name === worn || (worn && performance.now() - since < 400)) return
+    worn = name
+    const put = (t: Texture | null) => {
+      if (worn !== name) return void t?.dispose()
+      if (t) wear(t)
+      else { uniforms.uHasMap.value = 0; wake() }
+      uniforms.uStorm.value.set(...(map.storm ?? [0, 0, 0, 0]))
+    }
+    if (map.file) loadFitting(`/textures/${name}.jpg`, put)
+    else put(null)
+  }
   return {
     root,
     closeUp: closeUps(uniforms),
     update({ rel, sun, axes, px, seconds }) {
-      if (body.texture && !asked && px > 3) {
+      if (weather && px > 3) change(px)
+      if (body.texture && !weather && !asked && px > 3) {
         asked = true
         loadMap(`/textures/${body.texture}.jpg`, (t) => { if (!sharper || !uniforms.uHasMap.value) wear(t) })
         if (body.id === 'saturn') loadMap('/textures/saturn-rings.webp', (t) => { uniforms.uRings.value = t })
@@ -209,9 +254,12 @@ function earth(body: Body): EarthGlobe {
   ball.scale.setScalar(body.radiusKm)
   const air = airShell(body.radiusKm, uniforms.uSun, new Color(0.25, 0.52, 1), new Color(0.85, 0.38, 0.16), 1.03)
   root.add(ball, air)
-  loadMap('/textures/earth-base.jpg', (t) => { uniforms.uBase.value = t })
+  // A tiny map first, so that there is never a black ball to look at.
+  let whole = false
+  loadMap('/textures/earth-small.jpg', (t) => { if (whole) t.dispose(); else uniforms.uBase.value = t })
+  loadMap('/textures/earth-base.jpg', (t) => { whole = true; if (uniforms.uBase.value !== blank) uniforms.uBase.value.dispose(); uniforms.uBase.value = t })
   loadMap(`/textures/earth-night${sharp ? '-hi' : ''}.jpg`, (t) => { uniforms.uNight.value = t })
-  let photo = false, clouds = false
+  let photo = false, clouds = false, shown = 0
   const swap = (slot: { value: Texture }, amount: { value: number }, image: HTMLImageElement | HTMLCanvasElement | null) => {
     if (slot.value !== blank) slot.value.dispose()
     slot.value = image ? textureOf(image) : blank
@@ -220,13 +268,20 @@ function earth(body: Body): EarthGlobe {
   }
   return {
     root,
-    photo(image) { photo = image !== null; swap(uniforms.uDay, uniforms.uMix, image) },
+    photo(image) {
+      const first = !photo
+      photo = image !== null
+      swap(uniforms.uDay, uniforms.uMix, image)
+      // The clouds of the day come up gently. The sharper picture that follows just takes their place.
+      if (image && first && !reducedMotion()) { uniforms.uMix.value = 0; shown = performance.now() }
+    },
     closeUp: closeUps(uniforms),
     overlay: (image) => swap(uniforms.uOver, uniforms.uOverMix, image),
     update({ rel, sun, axes, seconds }) {
       root.position.set(...rel)
       uniforms.uSun.value.set(...sun)
       uniforms.uTime.value = seconds
+      if (photo && uniforms.uMix.value < 1) { uniforms.uMix.value = Math.min(1, (performance.now() - shown) / 700); wake() }
       const borrow = !photo && getState().borrowClouds
       if (borrow && !clouds) {
         clouds = true
@@ -299,7 +354,7 @@ function sun(body: Body): SunGlobe {
   }
 }
 
-const gltf = new GLTFLoader().setDRACOLoader(new DRACOLoader())
+export const gltf = new GLTFLoader().setDRACOLoader(new DRACOLoader())
 
 /** A plain body, dish and panels for craft NASA has no light 3D model of. */
 function standIn(solar: boolean): Group {

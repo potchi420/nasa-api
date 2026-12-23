@@ -55,7 +55,7 @@ function loadImage(url: string, signal: AbortSignal): Promise<HTMLImageElement> 
 }
 
 /** NASA answers with black pixels where a satellite saw nothing, so measure how much of the map is filled in. */
-function coverage(image: HTMLImageElement): number {
+function coverage(image: CanvasImageSource): number {
   const canvas = document.createElement('canvas')
   canvas.width = 128
   canvas.height = 64
@@ -68,26 +68,71 @@ function coverage(image: HTMLImageElement): number {
   return filled / (data.length / 4)
 }
 
-export async function loadEarthImage(wanted: string, width: number, signal: AbortSignal): Promise<EarthImage | null> {
+const TILES = 'https://gibs.earthdata.nasa.gov/wmts/epsg4326/best'
+/** Tile columns and rows of the whole world at the two sizes used: 2560 and 5120 pixels wide. */
+const GRID = { 2: [5, 3], 3: [10, 5] } as const
+type Size = keyof typeof GRID
+
+/** The whole world on one day. NASA keeps it cut into tiles, and fetching those side by side takes one second where one large picture takes six. */
+async function world(s: Source, size: Size, signal: AbortSignal): Promise<HTMLCanvasElement> {
+  const [columns, rows] = GRID[size], full = Object.assign(document.createElement('canvas'), { width: 640 * 2 ** size, height: 320 * 2 ** size }), ctx = full.getContext('2d')!
+  const tile = async (x: number, y: number, tries = daysBetween(s.day, today()) < 2 ? 1 : 2): Promise<void> => {
+    try {
+      const res = await fetch(`${TILES}/${s.layer}/default/${s.day}/250m/${size}/${y}/${x}.jpg`, { signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]) })
+      if (!res.ok) throw new Error(String(res.status))
+      const picture = await createImageBitmap(await res.blob())
+      ctx.drawImage(picture, x * 512, y * 512)
+      picture.close()
+    } catch (e) {
+      if (signal.aborted || tries === 1) throw e
+      await tile(x, y, tries - 1)
+    }
+  }
+  await Promise.all(Array.from({ length: columns * rows }, (_, i) => tile(i % columns, Math.floor(i / columns))))
+  // Graphics cards like sizes that are powers of two, and 2048 or 4096 is as much as a screen shows.
+  const out = Object.assign(document.createElement('canvas'), { width: 512 * 2 ** size, height: 256 * 2 ** size }), to = out.getContext('2d')!
+  to.imageSmoothingQuality = 'high'
+  to.drawImage(full, 0, 0, out.width, out.height)
+  full.width = full.height = 0
+  return out
+}
+
+/** Earth on a day. The quick picture is handed over as soon as it is whole, and the sharper one is what this returns. */
+export async function loadEarthImage(wanted: string, sharp: boolean, signal: AbortSignal, quick: (photo: EarthImage) => void): Promise<EarthImage | null> {
   if (wanted < FIRST_IMAGE || wanted > today()) return null
   for (let back = 0; back < (daysBetween(wanted, today()) < 2 ? 3 : 1) && !signal.aborted; back++) {
-    const found = await tryDay(new Date(noon(wanted).getTime() - back * 86_400_000).toISOString().slice(0, 10), width, signal)
+    const found = await tryDay(new Date(noon(wanted).getTime() - back * 86_400_000).toISOString().slice(0, 10), sharp, signal, quick)
     if (found) return found
   }
   return null
 }
 
-async function tryDay(day: string, width: number, signal: AbortSignal): Promise<EarthImage | null> {
-  for (const satellite of SATELLITES.filter((s) => day >= s.from)) {
+async function tryDay(day: string, sharp: boolean, signal: AbortSignal, quick: (photo: EarthImage) => void): Promise<EarthImage | null> {
+  const kept = new Map<string, Promise<HTMLCanvasElement>>()
+  const small = (s: Source) => {
+    const key = s.layer + s.day, picture = kept.get(key) ?? world(s, 2, signal)
+    kept.set(key, picture)
+    picture.catch(() => {})
+    return picture
+  }
+  const satellites = SATELLITES.filter((s) => day >= s.from)
+  // All of that day's satellites at once, since the strips one missed nearly always come from another.
+  // The newest pictures may not be there yet, so those are asked for one after the other.
+  if (daysBetween(day, today()) >= 2) for (const s of satellites) void small({ layer: s.layer, day })
+  for (const satellite of satellites) {
     try {
-      const load = (s: Source, wide = width / 2) => loadImage(`${WMS}&FORMAT=image/jpeg&WIDTH=${wide}&HEIGHT=${wide / 2}&LAYERS=${s.layer}&TIME=${s.day}`, signal)
-      const image = await load({ layer: satellite.layer, day }, width)
-      if (coverage(image) <= 0.75) continue
+      const own: Source = { layer: satellite.layer, day }, first = await small(own)
+      if (coverage(first) <= 0.75) continue
       const spares = sparesFor(day, satellite.layer)
       // Judged between 54 degrees north and south, because nothing can fill the polar night.
-      const whole = await fillGaps(image, spares, (s) => load(s), [0.2, 0.8])
-      if (signal.aborted) return null
-      return { image: whole.image, day, satellite: satellite.name, layer: satellite.layer, spares: whole.used, filled: filledText(day, whole.used) }
+      const whole = async (picture: HTMLCanvasElement): Promise<EarthImage> => {
+        const done = await fillGaps(picture, spares, small, [0.2, 0.8])
+        return { image: done.image, day, satellite: satellite.name, layer: satellite.layer, spares: done.used, filled: filledText(day, done.used) }
+      }
+      const found = await whole(first)
+      if (!sharp || signal.aborted) return signal.aborted ? null : found
+      quick(found)
+      return await world(own, 3, signal).then(whole).catch(() => found)
     } catch {
       if (signal.aborted) return null
     }

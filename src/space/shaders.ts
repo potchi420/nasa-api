@@ -82,16 +82,27 @@ float sunlight(vec3 p, float up){
   return open;
 }
 #endif
-// Clouds of a giant planet drift in lanes. Two copies fade into each other so the map never tears.
+// Clouds of a giant planet drift with its winds, and its great storm turns. Two copies fade into each other so the map never tears.
+uniform sampler2D uWind; uniform vec4 uStorm;
+vec3 cloudsAt(vec2 uv, vec2 lane, float phase, vec2 dx, vec2 dy){
+  if (uStorm.z > 0.) {
+    vec2 d = uv - uStorm.xy; d.x -= floor(d.x + .5); d /= uStorm.zw;
+    float q = dot(d, d);
+    if (q < 9.) {
+      float still = exp(-q * .7), turn = -phase * 2.4 * exp(-q * .9), c = cos(turn), s = sin(turn);
+      lane *= 1. - still;
+      uv = uStorm.xy + vec2(c * d.x - s * d.y, s * d.x + c * d.y) * uStorm.zw;
+    }
+  }
+  return textureGrad(uMap, uv - lane * phase, dx, dy).rgb;
+}
 vec3 drift(vec2 uv){
-  float lat = (uv.y - .5) * 3.14159, edge = cos(lat);
-  vec2 swirl = vec2(noise(vLocal * 11.) - .5, (noise(vLocal * 13. + 7.) - .5) * .5) * .012;
-  vec2 lane = vec2(sin(lat * 23.) * .011 + .004, 0.) + swirl;
+  vec2 swirl = vec2(noise(vLocal * 11.) - .5, (noise(vLocal * 13. + 7.) - .5) * .4) * .006;
+  vec2 lane = vec2(textureLod(uWind, vec2(.5, uv.y), 0.).r, 0.) + swirl;
   float a = fract(uTime / 90.), b = fract(a + .5);
   vec2 dx = dFdx(uv), dy = dFdy(uv);
   if (abs(dx.x) > .5) dx.x = 0.; if (abs(dy.x) > .5) dy.x = 0.;
-  vec3 one = textureGrad(uMap, uv + lane * (a - .5) * edge, dx, dy).rgb, two = textureGrad(uMap, uv + lane * (b - .5) * edge, dx, dy).rgb;
-  return mix(one, two, abs(a - .5) * 2.);
+  return mix(cloudsAt(uv, lane, a - .5, dx, dy), cloudsAt(uv, lane, b - .5, dx, dy), abs(a - .5) * 2.);
 }
 void main(){
   #include <logdepthbuf_fragment>

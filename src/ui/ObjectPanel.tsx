@@ -13,6 +13,8 @@ import type { Light } from '../space/volume'
 import { LY, type Star } from '../space/stars'
 import { AU } from '../space/ephemeris'
 import type { Space } from '../space/engine'
+import { cloudNote } from '../space/weather'
+import { LANDINGS, landingOf, type LandingSite } from '../ground/sites'
 import { isPast, momentOf, reducedMotion, setState, useSpace } from '../space/store'
 import Photo from './Photo'
 import { Hear } from './Sound'
@@ -83,7 +85,7 @@ function Gallery({ query }: { query: string }) {
 
 interface Props {
   space: Space | null; id: string; day: string; data: DayData; earthPhoto: Loaded<{ satellite: string; day: string; filled: string | null }>; sunPhoto: Loaded<{ by: string; taken: string }>
-  overlayState: string; onSelect: (id: string) => void; onDay: (day: string) => void
+  overlayState: string; onSelect: (id: string) => void; onDay: (day: string) => void; onLand: (site: LandingSite, day?: string) => void
 }
 
 function EarthPart({ day, data, earthPhoto, overlayState }: Props) {
@@ -215,7 +217,7 @@ function StarPart({ star, onDay }: { star: Star; onDay: (day: string) => void })
 }
 
 export default function ObjectPanel(props: Props) {
-  const { space, id, day, data, onSelect, onDay } = props
+  const { space, id, day, data, onSelect, onDay, onLand } = props
   const pin = useSpace((s) => s.pin)
   const nearby = useSpace((s) => s.nearby)
   const [, tick] = useState(0)
@@ -237,6 +239,7 @@ export default function ObjectPanel(props: Props) {
       <h3 className="font-semibold">{pin.title}</h3>
       <p className="mt-1 text-[0.95rem]">{pin.text}</p>
       {pin.link && <a className="quiet mt-2 inline-block text-sm" href={pin.link} target="_blank" rel="noreferrer">NASA's record of it</a>}
+      {pin.kind === 'site' && landingOf(pin.title) && <button type="button" className="go mt-3 block" onClick={() => onLand(landingOf(pin.title)!)}>Land here</button>}
       {pin.day && pin.day !== day && <button type="button" className="quiet mt-3 block text-sm" onClick={() => { setState({ playing: true, rate: 60 }); space?.goTo(momentOf(pin.day!)) }}>Go to that day, {formatDay(pin.day)}</button>}
       {pin.day === day && pin.look === 'nova' && <p className="mt-2 text-[0.95rem] text-dust">You are there. Run time faster to watch it fade.</p>}
       {id === 'earth' && (isPast(day) ? <WeatherHere day={day} lat={pin.lat} lon={pin.lon} /> : <p className="mt-2 text-dust">No weather yet. This day hasn't happened.</p>)}
@@ -253,6 +256,14 @@ export default function ObjectPanel(props: Props) {
           <Hear ids={[recording]} say={LIBRARY[recording].kind === 'tune' ? 'Hear its picture as music' : 'Hear what it sounds like'} />
           <p className="text-sm text-dust">{LIBRARY[recording].about}</p>
         </div>
+      )}
+      {LANDINGS.some((s) => s.body === id) && (
+        <>
+          <Heading>Land there</Heading>
+          <ul className="space-y-1.5">
+            {LANDINGS.filter((s) => s.body === id).map((s) => <li key={s.id}><button type="button" className="quiet" onClick={() => onLand(s)}>{s.name}</button> <span className="text-sm text-dust">{s.pin}</span></li>)}
+          </ul>
+        </>
       )}
       <dl className="facts mt-5">
         {body.facts?.map(([name, value]) => <div key={name} className="contents"><dt>{name}</dt><dd>{value}</dd></div>)}
@@ -278,7 +289,7 @@ export default function ObjectPanel(props: Props) {
           ) : <p className="text-dust">{data.mars.status === 'loading' ? 'Asking for photos…' : 'reason' in data.mars ? data.mars.reason : ''}</p>}
         </>
       )}
-      {body.mapNote && <p className="mt-4 text-sm text-dust">{body.mapNote}</p>}
+      {(body.mapNote ?? cloudNote(id, day)) && <p className="mt-4 text-sm text-dust">{body.mapNote ?? cloudNote(id, day)}</p>}
       {body.kind === 'craft' && !body.model && <p className="mt-4 text-sm text-dust">Shown as a simple stand-in, not its real shape.</p>}
       {body.kind === 'satellite' && !body.model && <p className="mt-4 text-sm text-dust">Its path is real. The shape is a simple stand-in.</p>}
       {body.kind === 'craft' && span && <p className="mt-4 text-sm text-dust">Its path is on record from {formatDay(new Date(span.from).toISOString().slice(0, 10))} to {formatDay(new Date(span.to).toISOString().slice(0, 10))}.</p>}

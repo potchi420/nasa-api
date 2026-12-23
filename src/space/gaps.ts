@@ -36,11 +36,11 @@ const canvasOf = (width: number, height: number) => Object.assign(document.creat
 const free = (canvas: HTMLCanvasElement) => { canvas.width = canvas.height = 0 }
 
 /** The picture with its gaps cut out. */
-function cut(image: HTMLImageElement): HTMLCanvasElement {
-  const { naturalWidth: w, naturalHeight: h } = image, k = Math.min(1, 2048 / Math.max(w, h))
+function cut(image: HTMLImageElement | HTMLCanvasElement): HTMLCanvasElement {
+  const { width: w, height: h } = image, k = Math.min(1, 1024 / Math.max(w, h))
   const small = canvasOf(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))), s = small.getContext('2d', { willReadFrequently: true })!
   s.drawImage(image, 0, 0, small.width, small.height)
-  const pixels = s.getImageData(0, 0, small.width, small.height), mask = keepMask(pixels.data, small.width, small.height, 3, 5)
+  const pixels = s.getImageData(0, 0, small.width, small.height), mask = keepMask(pixels.data, small.width, small.height, 2, 3)
   for (let i = 0; i < mask.length; i++) pixels.data[i * 4 + 3] = mask[i]
   s.putImageData(pixels, 0, 0)
   const out = canvasOf(w, h), ctx = out.getContext('2d')!
@@ -63,7 +63,7 @@ function empty(canvas: HTMLCanvasElement, from: number, to: number): number {
 }
 
 /** Lays the spares under a picture until its gaps are gone. Says which of them ended up showing. */
-export async function fillGaps(image: HTMLImageElement, spares: Source[], load: (s: Source) => Promise<HTMLImageElement>, rows: [number, number] = [0, 1]): Promise<{ image: HTMLImageElement | HTMLCanvasElement; used: Source[] }> {
+export async function fillGaps(image: HTMLImageElement | HTMLCanvasElement, spares: Source[], load: (s: Source) => Promise<HTMLImageElement | HTMLCanvasElement>, rows: [number, number] = [0, 1]): Promise<{ image: HTMLImageElement | HTMLCanvasElement; used: Source[] }> {
   const base = cut(image), ctx = base.getContext('2d')!, used: Source[] = []
   let left = empty(base, ...rows)
   if (left < CLEAN) { free(base); return { image, used } }
