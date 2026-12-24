@@ -21,9 +21,10 @@ import { loadPaths, pathAt, pathSpan } from './paths'
 import { GALAXY_FRAGMENT, GALAXY_VERTEX, ZONE_FRAGMENT, BALL_VERTEX, BUBBLE_FRAGMENT, BELT_FRAGMENT, BELT_VERTEX, DOT_FRAGMENT, DOT_VERTEX, SKY_FRAGMENT, SKY_VERTEX, STAR_FRAGMENT, STAR_VERTEX, STREAK_FRAGMENT, STREAK_VERTEX } from './shaders'
 import { FIRST_TIME, getState, LAST_TIME, momentOf, reducedMotion, setState, type Pin } from './store'
 import { Orbit, Path } from './trails'
+import type { Fall } from '../ground/fall'
 import type { Ground } from '../ground/ground'
 import type { Plan } from '../ground/layers'
-import { frameAt, type LandingSite } from '../ground/sites'
+import { airOf, frameAt, handoverOf, type LandingSite } from '../ground/sites'
 
 const FOV = 40
 const HALF_TAN = Math.tan((FOV * Math.PI) / 360)
@@ -834,7 +835,7 @@ export class Space {
   // ---- Standing on the ground ----
 
   /** The ground being flown to or stood on. */
-  ground: Ground | null = null
+  ground: Ground | Fall | null = null
   /** On the way there, but still over the globe. */
   private landing: Landing | null = null
   /** The camera belongs to the ground. */
@@ -851,13 +852,13 @@ export class Space {
     const landing: Landing = { site, ready: false, since: Infinity }
     this.landing = landing
     setState({ landed: { site: site.id, stage: 'going' }, pin: null, rate: 1 })
-    const code = import('../ground/ground'), plan = fetch(`/ground/${site.id}.json`).then((r) => { if (!r.ok) throw new Error('No ground'); return r.json() as Promise<Plan> })
+    const windy = !!airOf(site), code = windy ? import('../ground/fall') : import('../ground/ground'), plan = windy ? null : fetch(`/ground/${site.id}.json`).then((r) => { if (!r.ok) throw new Error('No ground'); return r.json() as Promise<Plan> })
     const { up } = frameAt(site, when), body = this.nodes.get(site.body)!.body
-    this.flyTo(site.body, { direction: up, distance: body.radiusKm + (site.body === 'mars' ? 500 : 300), when, landing: true })
+    this.flyTo(site.body, { direction: up, distance: body.radiusKm + handoverOf(site) / 1000, when, landing: true })
     try {
-      const [{ Ground }, map] = await Promise.all([code, plan])
+      const [made, map] = await Promise.all([code, plan])
       if (this.landing !== landing) return
-      this.ground = new Ground(this.renderer, site, map, this.sharp, reducedMotion())
+      this.ground = 'Fall' in made ? new made.Fall(this.renderer, site, this.sharp, reducedMotion()) : new made.Ground(this.renderer, site, map!, this.sharp, reducedMotion())
       this.ground.onUp = () => this.leave()
       this.ground.layers.aim(...this.ground.spot(when))
       await this.ground.ready.catch(() => { /* The ground is worth seeing without its models. */ })
@@ -916,7 +917,7 @@ export class Space {
   }
 
   /** A direction in space, as east, up and south where you stand. */
-  private here(g: Ground, v: Vec): Vec { const { east, up, south } = g.pose(), u = unit(v); return [dot(u, east), dot(u, up), dot(u, south)] }
+  private here(g: Ground | Fall, v: Vec): Vec { const { east, up, south } = g.pose(), u = unit(v); return [dot(u, east), dot(u, up), dot(u, south)] }
   /** Turns the view on the ground to something in the sky. False when it is below the horizon. */
   lookUp(id: string): boolean {
     const g = this.ground, node = this.nodes.get(id)
@@ -933,7 +934,7 @@ export class Space {
   private turned = new Quaternion()
   private basis = new Matrix4()
   /** The same as steering, but from the ground. Returns where the eye is. */
-  private stand(g: Ground, dt: number): Vec {
+  private stand(g: Ground | Fall, dt: number): Vec {
     g.update(this.clock, dt, this.time)
     const { east, up, south, at } = g.pose()
     this.basis.set(east[0], up[0], south[0], 0, east[1], up[1], south[1], 0, east[2], up[2], south[2], 0, 0, 0, 0, 1)
@@ -946,7 +947,7 @@ export class Space {
     return add(this.anchor, at)
   }
 
-  private placeMarks(g: Ground) {
+  private placeMarks(g: Ground | Fall) {
     const on = getState().labels, taken: { x: number; y: number }[] = []
     g.placeMarks(...(this.size as [number, number])).forEach((m, i) => {
       const el = this.marks[i]
@@ -1094,7 +1095,7 @@ export class Space {
       const at = this.nodes.get(g.site.body)!.at, globe = this.nodes.get(g.site.body)!.globe
       if (globe && g.hidesGlobe) globe.root.visible = false
       this.renderer.render(this.scene, this.camera)
-      g.draw(this.here(g, scale(at, -1)), this.here(g, sub(this.nodes.get('earth')!.at, at)), this.camera.projectionMatrix)
+      g.draw(this.here(g, scale(at, -1)), g.site.body === 'moon' || g.site.body === 'earth' ? this.here(g, sub(this.nodes.get(g.site.body === 'moon' ? 'earth' : 'moon')!.at, at)) : null, this.camera.projectionMatrix)
       this.placeMarks(g)
     } else this.renderer.render(this.scene, this.camera)
     if (this.landing) this.touchDown()
@@ -1348,7 +1349,7 @@ export class Space {
       if (show && parent) show = Math.hypot(node.x - parent.x, node.y - parent.y) > Math.max(20, parent.px * 1.02) || (body.id === focus)
       if (show && parent && (body.kind === 'satellite' || body.kind === 'flyby')) show = length(parent.rel) < (body.kind === 'satellite' ? 9e5 : 6e7) || body.id === focus
       if (show && (this.grounded ? !/^(star|planet|moon)$/.test(body.kind) || body.id === focus || dot(node.rel, skyward) < length(node.rel) * 0.004 : covered(node))) show = false
-      if (show && this.veil < 0.5 && body.kind === 'distant') show = false
+      if (show && (this.veil < 0.5 && body.kind === 'distant' || this.grounded && this.ground?.closed)) show = false
       if (show && node.px > 60) show = false
       if (show && cloud && body.kind !== 'deep' && Math.hypot(node.x - cloud.x, node.y - cloud.y) < cloud.px) show = false
       const lift = Math.max(7, node.px * 0.75 + 5)

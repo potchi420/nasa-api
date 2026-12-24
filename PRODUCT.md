@@ -5,7 +5,7 @@ A free-roam 3D solar system with a time machine. Fly to any planet, moon, astero
 - **For:** people curious about space or about their own date, on a phone or laptop, often showing it to someone next to them.
 - **Mode:** Experience. The 3D world leads and the interface stays at the edges.
 - **Your day:** enter a date and it plays as a film of about 80 seconds: Earth that day, the biggest events, the star of the day, then out past the galaxies. After it, the same day is there to explore, with a guided flight through everything that happened.
-- **Landings:** five places to stand, on ground measured from orbit: Apollo 11, 15 and 17, and the two working Mars rovers. The camera flies down without a cut.
+- **Landings:** somewhere to go on every planet. Ten places have measured ground to stand on, from a crater on Mercury to the Grand Canyon, three Apollo sites and the two working Mars rovers. The four giants have no ground, so you fall through their clouds while pressure and heat rise. The camera flies down without a cut.
 - **Shared links:** a link shows the date, the biggest thing that happened and the globe it happened on, so it makes sense in a chat before anyone opens it.
 - **Sound:** music by people and real recordings, never made-up effects. It starts with the first click and one button turns it off.
 - **Scale:** the solar system, and the real stars around it out to about 900 light-years, with the planets known around them. Beyond them: nebulae, clusters, the Milky Way from outside, and real galaxies out to over a billion light-years. The nebulae and galaxies are clouds you can fly into, with places to visit inside.

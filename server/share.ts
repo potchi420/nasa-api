@@ -19,6 +19,15 @@ const LANDINGS: Record<string, { title: string; body: string; lat: number; lon: 
   'apollo-17': { title: 'Stand where Apollo 17 landed', body: 'moon', lat: 20.19, lon: 30.77 },
   jezero: { title: 'Stand in Jezero Crater on Mars', body: 'mars', lat: 18.44, lon: 77.45 },
   gale: { title: 'Stand in Gale Crater on Mars', body: 'mars', lat: -4.59, lon: 137.44 },
+  cunningham: { title: 'Stand on the edge of a crater on Mercury', body: 'mercury', lat: 30, lon: 157.07 },
+  catullus: { title: 'Look into a volcanic pit on Mercury', body: 'mercury', lat: 21.65, lon: -67.41 },
+  'venera-13': { title: 'Stand where Venera 13 landed on Venus', body: 'venus', lat: -7.5, lon: -57 },
+  'diana-chasma': { title: 'Stand over a canyon on Venus', body: 'venus', lat: -14.16, lon: 155.12 },
+  'grand-canyon': { title: 'Stand over the Colorado in the Grand Canyon', body: 'earth', lat: 36.09, lon: -112.12 },
+  'jupiter-clouds': { title: 'Fall into the clouds of Jupiter', body: 'jupiter', lat: 6.5, lon: -4.5 },
+  'saturn-clouds': { title: 'Fall into the clouds of Saturn', body: 'saturn', lat: 9.4, lon: -53 },
+  'uranus-clouds': { title: 'Fall into the clouds of Uranus', body: 'uranus', lat: 5, lon: 0 },
+  'neptune-clouds': { title: 'Fall into the clouds of Neptune', body: 'neptune', lat: -22, lon: 0 },
 }
 
 let flights: { t: string; d: string; c: string[] }[] | undefined
@@ -31,7 +40,7 @@ const soon = <T>(work: Promise<SourceResult<T>>): Promise<T | null> =>
 /** The biggest thing about a day, by the same order the app uses, from the sources that answer quickly. */
 export async function headlineOf(day: string, at?: string, land?: string): Promise<Headline> {
   const site = land && Object.hasOwn(LANDINGS, land) ? LANDINGS[land] : undefined
-  if (site) return { ...site, text: `Real ground, mapped from orbit, under the sky of ${formatDay(day)}.` }
+  if (site) return { ...site, text: land!.endsWith('-clouds') ? `There is no ground, only clouds, pressure and heat. The sky is that of ${formatDay(day)}.` : `Real ground, mapped from ${site.body === 'earth' ? 'the air' : 'orbit'}, under the sky of ${formatDay(day)}.` }
   const found = await biggest(day)
   return at && BODIES.includes(at) && at !== found.body ? { title: found.title, text: found.text, body: at } : found
 }

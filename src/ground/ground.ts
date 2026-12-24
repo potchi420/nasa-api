@@ -7,16 +7,15 @@ import { add, dot, latLon, scale, type Axes, type Vec } from '../space/ephemeris
 import { gltf } from '../space/globes'
 import { GRID, Layers, LEVELS, MASK, PIXELS, POSTS, SIZE, SPAN, type Plan } from './layers'
 import { CELLS, choose } from './patches'
+import { LOOKS, mixed, tinted, type Look, type Rocky } from './looks'
 import { gritTexture, Rocks } from './scenery'
 import { GROUND_FRAGMENT, GROUND_VERTEX, RELIEF_FRAGMENT, RELIEF_VERTEX, SKY_FRAGMENT, SKY_VERTEX } from './shaders'
 import { frameAt, metresTo, solOf, standing, stopAt, type LandingSite } from './sites'
+import { venera } from './venera'
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x))
 const smooth = (lo: number, hi: number, x: number) => { const t = clamp((x - lo) / (hi - lo), 0, 1); return t * t * (3 - 2 * t) }
 const wrap = (n: number, by: number) => ((n % by) + by) % by
-const RADIUS = { moon: 1_737_400, mars: 3_396_190 }
-/** Where the ground takes over from the globe, in metres up. */
-export const HANDOVER = { moon: 300_000, mars: 500_000 }
 const CLOSEST = 3.2
 const HIGHEST = 45_000
 /** Half the height of the view, as a tangent: wider on the ground than in space. */
@@ -43,6 +42,8 @@ export class Ground {
   /** How much of the stars the daylight leaves, from 0 to 1. */
   veil = 1
   hidesGlobe = false
+  /** Under clouds that never open, nothing in the sky can be seen. */
+  get closed() { return this.world.kind === 2 && this.above < 70_000 }
   lens = 0
   marks: Mark[] = []
   ready: Promise<void>
@@ -88,11 +89,12 @@ export class Ground {
   private counted = 0
   private nearby = false
   private touched = true
+  readonly world: Look
 
   constructor(private renderer: WebGLRenderer, readonly site: LandingSite, readonly plan: Plan, sharp: boolean, private calm: boolean) {
     this.pixels = sharp ? PIXELS : PIXELS / 2
     this.layers = new Layers(plan, `/ground/${site.id}`, this.pixels)
-    const mars = site.body === 'mars'
+    const look = this.world = LOOKS[site.body as Rocky]
     const layered = (data: Uint8Array<ArrayBuffer> | Float32Array<ArrayBuffer> | null, n: number) => new DataArrayTexture(data as never, n, n, LEVELS)
     this.colour = layered(null, this.pixels * SPAN)
     this.colour.source.dataReady = false
@@ -120,10 +122,10 @@ export class Ground {
 
     const shared = {
       uHeights: { value: this.heights }, uMask: { value: this.mask }, uGrid: { value: SIZE.map(() => new Vector4()) }, uInv: { value: SIZE.map((s) => 1 / (s * SPAN)) },
-      uSun: { value: new Vector3(0, 1, 0) }, uKey: { value: new Vector3(0, 1, 0) }, uAir: { value: new Color(0.80, 0.60, 0.42) }, uTint: { value: new Color(...site.tint) }, uMars: { value: mars ? 1 : 0 }, uDay: { value: 1 }, uLow: { value: 0 }, uGain: { value: 1 }, uRound: { value: RADIUS[site.body] },
+      uSun: { value: new Vector3(0, 1, 0) }, uKey: { value: new Vector3(0, 1, 0) }, uAir: { value: new Color(0.80, 0.60, 0.42) }, uTint: { value: new Color(...site.tint) }, uKind: { value: look.kind }, uCloud: { value: 0 }, uDay: { value: 1 }, uLow: { value: 0 }, uGain: { value: 1 }, uRound: { value: look.radius },
     }
     this.uniforms = {
-      ...shared, uColour: { value: this.colour }, uRelief: { value: lined }, uDetail: { value: gritTexture(mars) }, uNear: { value: new Vector4() }, uGrit: { value: 1 }, uShow: { value: 0 }, uEdge: { value: 1 }, uEyeY: { value: 0 }, uAbove: { value: 0 }, uMiddle: { value: new Vector2() }, logDepthBufFC: { value: 2 / Math.log2(this.camera.far + 1) },
+      ...shared, uColour: { value: this.colour }, uRelief: { value: lined }, uDetail: { value: gritTexture(look.kind) }, uNear: { value: new Vector4() }, uGrit: { value: 1 }, uShow: { value: 0 }, uEdge: { value: 1 }, uEyeY: { value: 0 }, uAbove: { value: 0 }, uMiddle: { value: new Vector2() }, logDepthBufFC: { value: 2 / Math.log2(this.camera.far + 1) },
     }
     const geometry = new InstancedBufferGeometry(), points: number[] = [], index: number[] = [], w = CELLS + 1
     for (let y = 0; y < w; y++) for (let x = 0; x < w; x++) points.push(x, y, 0)
@@ -142,7 +144,7 @@ export class Ground {
     }))
     this.sky.frustumCulled = false
     this.sky.renderOrder = -2
-    this.sky.visible = mars
+    this.sky.visible = look.kind > 0
     this.maker = new Mesh(new PlaneGeometry(2, 2), new ShaderMaterial({ vertexShader: RELIEF_VERTEX, fragmentShader: RELIEF_FRAGMENT, depthTest: false, depthWrite: false, uniforms: { ...shared, uLevel: { value: 0 }, uWindow: { value: new Vector4() }, uSpacing: { value: 2 } } }))
     this.maker.frustumCulled = false
     this.makerScene.add(this.maker)
@@ -153,13 +155,13 @@ export class Ground {
     c.left = c.bottom = -16; c.right = c.top = 16; c.near = 1; c.far = 160
     this.light.shadow.bias = -0.0006
     this.light.shadow.normalBias = 0.02
-    this.rocks = new Rocks(mars, site.id.length * 977 + site.landed % 1000, !sharp)
+    this.rocks = new Rocks(look.rocks, site.id.length * 977 + (site.landed ?? 0) % 1000, !sharp)
     this.scene.add(this.terrain, this.sky, this.stage, this.light, this.light.target, this.fill)
     this.stage.add(this.craft, ...this.rocks.meshes)
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = PCFShadowMap
-    this.dist = HANDOVER[site.body]
-    this.ready = this.load(mars)
+    this.dist = look.handover
+    this.ready = this.load()
   }
 
   // ---- What stands there ----
@@ -171,8 +173,11 @@ export class Ground {
     }, undefined, fail))
   }
 
-  private async load(mars: boolean) {
-    const names = mars ? [this.site.craft, ...(this.site.id === 'jezero' ? ['ingenuity'] : [])] : ['lunar-module', 'astronaut']
+  private async load() {
+    const { craft } = this.site, crewed = craft === 'lunar-module', mars = !crewed
+    if (!craft) return void await this.renderer.compileAsync(this.scene, this.camera)
+    if (craft === 'venera') { this.craft.add(venera()); this.place = ''; this.touched = true; return void await this.renderer.compileAsync(this.scene, this.camera) }
+    const names = mars ? [craft, ...(this.site.id === 'jezero' ? ['ingenuity'] : [])] : ['lunar-module', 'astronaut']
     const [first, second] = await Promise.all(names.map((n) => this.model(n).catch(() => null)))
     if (this.gone) return
     if (first) {
@@ -223,7 +228,7 @@ export class Ground {
       if (at) heli.position.set(at[0] - this.base[0], y(...at), at[1] - this.base[1])
     }
     const man = this.extra.get('astronaut')
-    if (man) { man.visible = here === 'all' && time > this.site.landed + 3_600_000 * 2; man.position.set(x + 6.5 - this.base[0], y(x + 6.5, z + 7.5) + 0.95, z + 7.5 - this.base[1]) }
+    if (man) { man.visible = here === 'all' && time > this.site.landed! + 3_600_000 * 2; man.position.set(x + 6.5 - this.base[0], y(x + 6.5, z + 7.5) + 0.95, z + 7.5 - this.base[1]) }
   }
   private strayed = false
   private rocksOld = true
@@ -239,7 +244,8 @@ export class Ground {
 
   /** Goes down from the handover height. `yaw` is which way the view is turned now. */
   descend(clock: number, yaw: number, time: number, sun: Vec, room: number) {
-    this.stand = (this.site.body === 'moon' ? 21 : 8.5) / clamp(room, 0.45, 1)
+    const { craft, faces } = this.site, big = craft === 'lunar-module', open = !craft
+    this.stand = (big ? 21 : open ? 7 : craft === 'venera' ? 7.5 : 8.5) / clamp(room, 0.45, 1)
     const [x, z] = this.spot(time)
     this.target = [x, z]; this.want = [x, z]
     this.strayed = false
@@ -247,11 +253,10 @@ export class Ground {
     this.set(time)
     // End with the Sun to one side and a little behind, which is how photographers like it.
     const away = Math.atan2(sun[0], sun[2])
-    let end = away + 0.95
+    let end = faces === undefined ? away + 0.95 : (-faces * Math.PI) / 180
     end -= Math.round((end - yaw) / (2 * Math.PI)) * 2 * Math.PI
-    const big = this.site.body === 'moon'
-    this.rest = big ? 2.6 : 1.1
-    const to = { dist: this.stand, yaw: end, pitch: 0.15 }, from = { dist: this.dist, yaw, pitch: Math.PI / 2 }
+    this.rest = big ? 2.6 : open ? 1.9 : 1.1
+    const to = { dist: this.stand, yaw: end, pitch: open ? 0.06 : 0.15 }, from = { dist: this.dist, yaw, pitch: Math.PI / 2 }
     this.goal = to.dist
     if (this.calm) { this.dist = to.dist; this.yaw = to.yaw; this.pitch = to.pitch; return }
     this.ride = { up: false, start: clock, duration: 13_000, from, to }
@@ -259,7 +264,7 @@ export class Ground {
   ascend(clock: number, yaw: number, then: () => void, duration = 6500) {
     if (this.ride?.up) return
     if (this.calm) return then()
-    this.ride = { up: true, start: clock, duration, from: { dist: this.dist, yaw: this.yaw, pitch: this.pitch }, to: { dist: HANDOVER[this.site.body], yaw: yaw - Math.round((yaw - this.yaw) / (2 * Math.PI)) * 2 * Math.PI, pitch: Math.PI / 2 }, then }
+    this.ride = { up: true, start: clock, duration, from: { dist: this.dist, yaw: this.yaw, pitch: this.pitch }, to: { dist: this.world.handover, yaw: yaw - Math.round((yaw - this.yaw) / (2 * Math.PI)) * 2 * Math.PI, pitch: Math.PI / 2 }, then }
   }
   get riding() { return this.ride !== null }
   drag(dx: number, dy: number, held: boolean) {
@@ -274,6 +279,8 @@ export class Ground {
     if (this.ride) return
     if (factor > 1 && this.goal * factor > HIGHEST) return this.onUp?.()
     this.goal = clamp(this.goal * factor, CLOSEST, HIGHEST)
+    // Going up in hilly country, look down a little more, or a hill behind you gets in the way.
+    if (factor > 1 && !this.site.craft) this.pitch = Math.max(this.pitch, 0.55 * smooth(Math.log(12), Math.log(1500), Math.log(this.goal)))
     this.touched = true
   }
   /** Steps along the ground, ahead and to the right, in shares of how far away you are. */
@@ -290,7 +297,7 @@ export class Ground {
     this.touched = true
   }
   /** Back to the thing you came for. */
-  home() { this.want = [...this.spot(this.time)]; this.strayed = false; this.goal = this.stand; this.pitch = Math.max(this.pitch, 0.15); this.touched = true }
+  home() { this.want = [...this.spot(this.time)]; this.strayed = false; this.goal = this.stand; this.pitch = Math.max(this.pitch, this.site.craft ? 0.15 : 0.06); this.touched = true }
   get away() { return this.strayed }
   /** Turns to look at something in the sky, given its direction here. */
   lookAt(v: Vec) {
@@ -363,7 +370,7 @@ export class Ground {
 
   /** East, up and south under the eye, in the world's directions, and the eye's place from the middle of the globe, in km. */
   pose(): { east: Vec; up: Vec; south: Vec; at: Vec } {
-    const f = frameAt(this.site, this.time), r = RADIUS[this.site.body], [x, y, z] = this.eye, far = Math.hypot(x, z)
+    const f = frameAt(this.site, this.time), r = this.world.radius, [x, y, z] = this.eye, far = Math.hypot(x, z)
     const out = far > 1e-6 ? add(scale(f.east, x / far), scale(f.south, z / far)) : f.east, a = far / r, s = Math.sin(a), c = Math.cos(a)
     const up = add(scale(f.up, c), scale(out, s))
     // The other two lean along with it.
@@ -423,9 +430,9 @@ export class Ground {
     this.renderer.setRenderTarget(null)
   }
 
-  /** `sun` and `earth` are directions here; `half` and `shift` describe the lens and how far the panels push the view. */
-  draw(sun: Vec, earth: Vec, projection: Matrix4) {
-    const mars = this.site.body === 'mars', u = this.uniforms, [ex, ey, ez] = this.eye, s = new Vector3(...sun).normalize(), e = new Vector3(...earth).normalize()
+  /** `sun` and `lamp` are directions here. The lamp is what shines at night: the Earth on the Moon, and the Moon on Earth. */
+  draw(sun: Vec, lamp: Vec | null, projection: Matrix4) {
+    const look = this.world, { kind } = look, airy = kind > 0, u = this.uniforms, [ex, ey, ez] = this.eye, s = new Vector3(...sun).normalize(), e = new Vector3(...(lamp ?? [0, -1, 0])).normalize()
     this.upload()
     if (this.layers.fade(16)) for (const k of [0, 1]) this.stale.add(k)
     if (this.layers.maskFresh) { this.mask.needsUpdate = true; this.layers.maskFresh = false }
@@ -437,31 +444,34 @@ export class Ground {
     this.camera.projectionMatrixInverse.copy(projection).invert()
     this.camera.updateMatrixWorld()
 
-    // Light. At night the Moon's near side still has the Earth.
-    const night = s.y < -0.004, key = night && !mars && e.y > 0.02 ? e : s
+    // Light. At night the Moon's near side still has the Earth, and the Earth has the Moon.
+    const night = s.y < (kind === 3 ? -0.09 : -0.004), key = night && e.y > 0.02 ? e : s
     this.sunlit += ((night ? (key === e ? 1 : 0) : this.shadedAt(s) ? 0 : 1) - this.sunlit) * 0.12
-    const day = mars ? smooth(-0.2, 0.22, s.y) : 1, low = 1 - smooth(0.02, 0.4, s.y);
+    const day = kind === 2 ? smooth(-0.12, 0.5, s.y) : kind === 3 ? smooth(-0.21, 0.2, s.y) ** 1.6 : airy ? smooth(-0.2, 0.22, s.y) : 1, low = 1 - smooth(0.02, 0.4, s.y);
     (u.uSun.value as Vector3).copy(s);
     (u.uKey.value as Vector3).copy(key)
     u.uDay.value = day
-    u.uLow.value = night && mars ? 1 : 0
+    u.uLow.value = night && (airy || key !== e) ? 1 : 0
     // The way a camera would set itself: darker ground and a lower Sun get a longer exposure.
-    const irradiance = mars ? 0.34 + 0.8 * Math.max(0.12, s.y) : 0.22 + 0.62 * Math.max(0.05, key.y)
-    const wantGain = ((mars ? 0.25 : key === e ? 0.42 : 0.5) / clamp(this.bright, 0.02, 0.9) / irradiance)
-    this.gain += (clamp(wantGain, 0.5, mars ? 4.6 : 12) - this.gain) * (this.above > 100_000 ? 1 : 0.05)
+    const irradiance = kind === 2 ? 0.75 : airy ? 0.34 + 0.8 * Math.max(0.12, s.y) : 0.22 + 0.62 * Math.max(0.05, key.y)
+    const wantGain = ((night && key === e ? look.target * 0.84 : look.target) / clamp(kind === 2 ? 0.2 : this.bright, 0.02, 0.9) / irradiance)
+    this.gain += (clamp(wantGain, 0.5, look.most) - this.gain) * (this.above > 100_000 ? 1 : 0.05)
     u.uGain.value = this.gain
     u.uEyeY.value = ey
     u.uAbove.value = Math.max(0, this.above)
     u.uGrit.value = 1 - smooth(60, 160, this.above)
     ;(u.uNear.value as Vector4).set(wrap(ex, 3.7) / 3.7, wrap(ez, 3.7) / 3.7, wrap(ez, 17) / 17, wrap(ex, 17) / 17)
-    u.uShow.value = 1 - smooth(HANDOVER[this.site.body] * 0.35, HANDOVER[this.site.body] * 0.8, this.above)
-    this.hidesGlobe = Math.sqrt(2 * RADIUS[this.site.body] * Math.max(0, this.above)) < 95_000 && this.layers.settled(3)
+    u.uShow.value = 1 - smooth(look.handover * 0.35, look.handover * 0.8, this.above)
+    this.hidesGlobe = Math.sqrt(2 * look.radius * Math.max(0, this.above)) < 95_000 && this.layers.settled(3)
     u.uEdge.value = this.hidesGlobe ? 0 : 1
     const [i4, j4] = this.layers.from[4];
     (u.uMiddle.value as Vector2).set((i4 + 2) * SIZE[4] - ex, (j4 + 2) * SIZE[4] - ez)
-    const thick = mars ? Math.exp(-Math.max(0, this.above) / 11_000) : 0
-    this.veil = 1 - (mars ? 0.97 * day * smooth(0.1, 0.7, thick) : night ? 0 : 0.86) * (1 - smooth(20_000, 150_000, this.above))
-    this.sky.visible = mars && thick > 0.002
+    const thick = airy ? Math.exp(-Math.max(0, this.above) / look.air) : 0
+    // The clouds of Venus lie between 48 and 70 km up and never open.
+    const cloud = kind === 2 ? smooth(44_000, 53_000, this.above) * (1 - smooth(68_000, 100_000, this.above)) : 0
+    u.uCloud.value = cloud
+    this.veil = 1 - (kind === 2 ? Math.max(1 - smooth(60_000, 100_000, this.above), cloud) : airy ? 0.97 * day * smooth(0.1, 0.7, thick) : night ? 0 : 0.86) * (kind === 2 ? 1 : 1 - smooth(20_000, 150_000, this.above))
+    this.sky.visible = airy && (thick > 0.002 || cloud > 0)
     this.sky.material.uniforms.uThick.value = thick
     ;(this.sky.material.uniforms.uUnproject.value as Matrix4).copy(this.camera.matrixWorld).multiply(this.camera.projectionMatrixInverse)
 
@@ -471,22 +481,22 @@ export class Ground {
     this.stage.visible = near
     this.stage.position.set(this.base[0] - ex, -ey, this.base[1] - ez)
     if (near) {
-      const [tx, tz] = this.target, keep = [{ x: this.base[0], z: this.base[1], r: mars ? 2.6 : 6 }], heli = this.extra.get('ingenuity'), man = this.extra.get('astronaut')
+      const [tx, tz] = this.target, keep = [{ x: this.base[0], z: this.base[1], r: this.site.craft === 'lunar-module' ? 6 : this.site.craft ? (kind === 2 ? 1.5 : 2.6) : 0 }], heli = this.extra.get('ingenuity'), man = this.extra.get('astronaut')
       for (const o of [heli, man]) if (o?.visible) keep.push({ x: o.position.x + this.base[0], z: o.position.z + this.base[1], r: 1 })
       if (this.rocks.lay(tx, tz, this.base, keep, (a, b) => this.layers.heightAt(a, b), this.rocksOld || (this.stale.has(0) && !this.ride))) this.rocksOld = false
       this.light.target.position.set(tx - ex, this.layers.heightAt(tx, tz) - ey, tz - ez)
       this.light.position.copy(key).multiplyScalar(80).add(this.light.target.position)
     }
     const strength = this.sunlit * (night ? (key === e ? 0.75 : 0) : 1)
-    this.light.color.setRGB(1, mars ? 0.9 - low * 0.12 : 1, mars ? 0.78 - low * 0.2 : 0.98)
-    this.light.intensity = strength * (mars ? 3.3 : 4.1) * smooth(-0.01, 0.03, key.y)
-    this.fill.color.setRGB(mars ? 0.95 : 0.6, mars ? 0.75 : 0.62, mars ? 0.55 : 0.66)
-    this.fill.groundColor.setRGB(mars ? 0.55 : 0.5, mars ? 0.33 : 0.5, mars ? 0.2 : 0.48)
-    this.fill.intensity = mars ? 1.5 * (0.05 + day) : 0.42 * (night ? 0.35 : 1)
+    tinted(this.light.color, mixed(look.sun.colour, look.sun.low, low))
+    this.light.intensity = strength * look.sun.strength * (night && kind === 3 ? 0.02 : 1) * smooth(-0.01, 0.03, key.y)
+    tinted(this.fill.color, look.sky.above)
+    tinted(this.fill.groundColor, look.sky.below)
+    this.fill.intensity = look.sky.strength * (airy ? (kind === 1 ? 0.05 : 0.02) + day : night ? 0.35 : 1)
 
     const v = new Vector3(), reach = new Vector3(), inv = new Matrix4().copy(projection), px = inv.elements[0], py = inv.elements[5], ox = inv.elements[8], oy = inv.elements[9], back = new Quaternion().copy(this.camera.quaternion).invert()
     const seen = (x: number, z: number, size: number) => {
-      const half = size / 2, cx = x + half, cz = z + half, y = this.layers.heightAt(cx + ex, cz + ez, size > 4000 ? 3 : size > 500 ? 1 : 0) - ey - (cx * cx + cz * cz) / (2 * RADIUS[this.site.body]), ball = half * 1.42 + half * 0.6 + 8
+      const half = size / 2, cx = x + half, cz = z + half, y = this.layers.heightAt(cx + ex, cz + ez, size > 4000 ? 3 : size > 500 ? 1 : 0) - ey - (cx * cx + cz * cz) / (2 * look.radius), ball = half * 1.42 + half * 0.6 + 8
       v.set(cx, y, cz).applyQuaternion(back)
       if (v.z > ball) return false
       // Outside of one of the four sides of the view?
@@ -513,13 +523,13 @@ export class Ground {
   /** Is the place you look at in the shade of a hill? */
   private shadedAt(s: Vector3): boolean {
     const [x, z] = this.target, h = this.layers.heightAt(x, z) + 1.5, flat = Math.max(1e-3, Math.hypot(s.x, s.z)), rise = s.y / flat
-    for (let t = 12; t < 60_000; t *= 1.25) if (this.layers.heightAt(x + (s.x / flat) * t, z + (s.z / flat) * t, t > 400 ? 1 : 0) > h + t * rise + (t * t) / (2 * RADIUS[this.site.body])) return true
+    for (let t = 12; t < 60_000; t *= 1.25) if (this.layers.heightAt(x + (s.x / flat) * t, z + (s.z / flat) * t, t > 400 ? 1 : 0) > h + t * rise + (t * t) / (2 * this.world.radius)) return true
     return false
   }
 
   /** Names of places, where they are on the screen. */
   placeMarks(width: number, height: number): Mark[] {
-    const p = new Vector3(), r = RADIUS[this.site.body], here = this.site.landmarks
+    const p = new Vector3(), r = this.world.radius, here = this.site.landmarks
     return here.map((m) => {
       const [x, z] = 'sol' in m ? stopAt(this.plan.route ?? [], m.sol).stop.slice(1, 3) : [m.x, m.z]
       const dx = x - this.eye[0], dz = z - this.eye[2], far = Math.hypot(dx, dz), y = this.layers.heightAt(x, z) - this.eye[1] - (far * far) / (2 * r)

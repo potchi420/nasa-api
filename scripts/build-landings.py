@@ -13,9 +13,13 @@ Sources, all public:
   Apollo     LROC narrow and wide angle mosaics (NASA/GSFC/Arizona State University) through Moon Trek,
              LROC narrow angle heights, LOLA and Kaguya heights
   Rovers     NASA's own record of where each rover stood after every drive
+  Mercury    MESSENGER: narrow angle heights and pictures (Arizona State University), global mosaic and heights (USGS)
+  Venus      Magellan: radar mosaic and global heights (USGS), stereo heights (Herrick and others)
+  Earth      aerial photos (USDA NAIP) and laser heights (USGS 3DEP) of the Grand Canyon, from The National Map
+On Mercury and Venus nothing smaller than the maps is known, so small craters and rough ground are made up there.
 Needs numpy, scipy, pillow and rasterio.
 """
-import concurrent.futures as cf, http.client, io, json, math, os, struct, sys, threading, time, urllib.parse, urllib.request, zlib
+import concurrent.futures as cf, http.client, io, json, math, os, re, struct, sys, threading, time, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +34,8 @@ from rasterio.windows import Window
 ROOT = Path(__file__).resolve().parent.parent
 CACHE = Path(sys.argv[1])
 AGENT = {'User-Agent': 'sky-app-build/1.0'}
-MARS, MOON = 3396190.0, 1737400.0
+RADIUS = dict(mars=3396190.0, moon=1737400.0, mercury=2439400.0, venus=6051000.0, earth=6371000.0)
+MARS, MOON, MERCURY, VENUS, EARTH = RADIUS.values()
 PX, POSTS, LEVELS = 512, 128, 5
 SIZE = [256 * 4 ** k for k in range(LEVELS)]
 MMGIS = 'https://mars.nasa.gov/mmgis-maps/'
@@ -91,8 +96,8 @@ def bilinear(a: np.ndarray, x: np.ndarray, y: np.ndarray) -> np.ndarray:
 class Tiles:
     """A web map in square tiles. 'mercator' counts its rows from the south, 'plain' is even degrees from the north west."""
 
-    def __init__(self, name, url, kind, radius, zooms):
-        self.name, self.url, self.kind, self.radius, self.zooms = name, url, kind, radius, zooms
+    def __init__(self, name, url, kind, radius, zooms, south=True):
+        self.name, self.url, self.kind, self.radius, self.zooms, self.south = name, url, kind, radius, zooms, south and kind == 'mercator'
 
     def scale(self, z, lat):
         if self.kind == 'mercator':
@@ -106,7 +111,7 @@ class Tiles:
         return (lon + 180) / 180 * n - 0.5, (90 - lat) / 180 * n - 0.5
 
     def tile(self, z, x, y):
-        row = 2 ** z - 1 - y if self.kind == 'mercator' else y
+        row = 2 ** z - 1 - y if self.south else y
         data = fetch(self.url.format(z=z, x=x, y=row), f'{self.name}/{z}/{x}_{row}.png')
         if not data:
             return None
@@ -178,6 +183,10 @@ class Rows:
     wires = threading.local()
     # How far, in rows and columns, to smooth out the stripes its instrument left.
     calm = None
+    # What to take off to count from the same zero as the wider map.
+    zero = 0.0
+    # Parts were filled with squares of a coarser map, which are perfectly flat.
+    squares = False
 
     def __init__(self, name, url, radius, middle=0.0, true_lat=0.0, unit='m'):
         self.name, self.kept = name, {}
@@ -245,9 +254,16 @@ class Rows:
             np.save(key, np.where(np.abs(a) > 3e4, np.nan, a).astype(np.float32))
         a = np.load(key)
         there = np.isfinite(a).astype(np.float32)
+        if self.squares:
+            b = np.where(there > 0, a, 0)
+            flat = uniform_filter((np.abs(np.diff(b, axis=1, append=0)) + np.abs(np.diff(b, axis=0, append=0)) < 0.01).astype(np.float32), 9) > 0.25
+            there = np.where(there * ~flat > 0, 1, 0).astype(np.float32)
+            there = (uniform_filter(there, 7) > 0.95).astype(np.float32)
         if self.calm:
-            a = gaussian_filter(np.where(there > 0, a, 0), [c / step for c in self.calm])
-        self.kept[step] = (c0, r0, np.where(there > 0, a, 0).astype(np.float32) * self.factor, there)
+            # Holes would pull everything around them down.
+            size = [c / step for c in self.calm]
+            a = gaussian_filter(np.where(there > 0, a, 0), size) / np.maximum(gaussian_filter(there, size), 1e-3)
+        self.kept[step] = (c0, r0, np.where(there > 0, a * self.factor - self.zero, 0).astype(np.float32), there)
 
     def read(self, step, c0, r0, cols, rows):
         kind = np.dtype(self.m['type'])
@@ -341,7 +357,147 @@ class Squares(Rows):
             return np.concatenate(list(pool.map(part, range(0, rows, band))))
 
 
-# ---- The five places ----
+class Grey(Rows):
+    """A grey picture in plain rows."""
+
+    def sample(self, lat, lon, res):
+        f, w = super().sample(lat, lon, res)
+        return np.repeat(f[..., None], 3, axis=2), w * (f > 1)
+
+
+class Archive:
+    """Small rasters from NASA's Planetary Data System, one over the other, whole in memory. The first counts most."""
+
+    def __init__(self, names, picture=False):
+        self.picture, self.maps = picture, []
+        base = 'https://pds-imaging.jpl.nasa.gov/data/messenger/messdem_1001/DEM/REGIONAL/IMG/MSGR_DEM_ASU_EQ_'
+        for n in names:
+            label = fetch(f'{base}{n}_I_V06.LBL', f'mercury/{n}.LBL').decode('latin1')
+            get = lambda k: re.search(rf'^\s*{k}\s*=\s*([-+.\dE]+)', label, re.M).group(1)
+            w, h, bits = int(get('LINE_SAMPLES')), int(get('LINES')), int(get('SAMPLE_BITS'))
+            a = np.frombuffer(fetch(f'{base}{n}_I_V06.IMG', f'mercury/{n}.IMG'), '<f4' if bits == 32 else '<u2', count=w * h).reshape(h, w).astype(np.float32)
+            there = (np.abs(a) < 1e30) if bits == 32 else (a > 0) & (a < 65535)
+            # The outermost pixels are half empty.
+            there = uniform_filter(there.astype(np.float32), 5) > 0.99
+            if picture:
+                a = a / np.percentile(a[there], 99.5) * 200
+            px, true = float(get('MAP_SCALE')) * 1000, math.radians(float(get('CENTER_LATITUDE')))
+            west, north = float(get('WESTERNMOST_LONGITUDE')), float(get('MAXIMUM_LATITUDE'))
+            self.maps.append((np.where(there, a, 0), there.astype(np.float32), px, math.cos(true), west, north))
+
+    def prepare(self, *_):
+        pass
+
+    def sample(self, lat, lon, res):
+        out, have = np.zeros(lat.shape, np.float32), np.zeros(lat.shape, np.float32)
+        for a, there, px, wide, west, north in self.maps:
+            if res > px * 1.5:
+                size = res / px / 2
+                g = np.maximum(gaussian_filter(there, size), 1e-3)
+                a = np.where(there > 0, gaussian_filter(a, size) / g, 0)
+            u = np.radians((lon - west + 180) % 360 - 180) * MERCURY * wide / px - 0.5
+            v = np.radians(north - lat) * MERCURY / px - 0.5
+            inside = (u > 0) & (v > 0) & (u < a.shape[1] - 1) & (v < a.shape[0] - 1) & (have == 0)
+            w = np.where(inside, bilinear(there, u, v) > 0.99, False)
+            out, have = np.where(w, bilinear(a, u, v), out), np.where(w, 1, have).astype(np.float32)
+        return (np.repeat(out[..., None], 3, axis=2) if self.picture else out).astype(np.float32), have
+
+
+class Service:
+    """The National Map cuts and scales whatever is asked. It is slow, so everything of one size is asked for at once."""
+
+    def __init__(self, name, kind, picture=False):
+        self.name, self.picture, self.kept = name, picture, {}
+        self.url = f'https://{kind}/ImageServer/exportImage'
+
+    def prepare(self, lat, lon, res):
+        s, n, w, e = float(lat.min()), float(lat.max()), float(lon.min()), float(lon.max())
+        high, wide = (n - s) * 111195 / res, (e - w) * 111195 * math.cos(math.radians((s + n) / 2)) / res
+        parts = max(1, math.ceil(max(high, wide) / 1500))
+        pw, ph = math.ceil(wide / parts), math.ceil(high / parts)
+        def one(spot):
+            i, j = spot
+            box = (w + (e - w) * i / parts, n - (n - s) * (j + 1) / parts, w + (e - w) * (i + 1) / parts, n - (n - s) * j / parts)
+            how = dict(bbox=','.join(f'{b:.8f}' for b in box), adjustAspectRatio='false', bboxSR=4326, imageSR=4326, size=f'{pw},{ph}', interpolation='RSP_BilinearInterpolation', f='image',
+                       **(dict(format='jpgpng', compressionQuality=92) if self.picture else dict(format='tiff', pixelType='F32')))
+            name = f'{self.name}/{res:g}_{s:.5f}_{w:.5f}_{parts}_{i}_{j}.' + ('jpg' if self.picture else 'tif')
+            for attempt in range(8):
+                data = fetch(f'{self.url}?{urllib.parse.urlencode(how)}', name)
+                if data and data[:1] in (b'\xff', b'\x89', b'I', b'M'):
+                    break
+                (CACHE / name).unlink(missing_ok=True)
+                time.sleep(4 * (attempt + 1))
+            else:
+                raise RuntimeError(f'{self.name} did not answer')
+            if self.picture:
+                return spot, np.asarray(Image.open(io.BytesIO(data)).convert('RGB')).astype(np.float32)
+            with rasterio.MemoryFile(data) as m, m.open() as d:
+                return spot, d.read(1)
+        whole = np.zeros((ph * parts, pw * parts, 3) if self.picture else (ph * parts, pw * parts), np.float32)
+        with cf.ThreadPoolExecutor(3) as pool:
+            for (i, j), a in pool.map(one, [(i, j) for i in range(parts) for j in range(parts)]):
+                whole[j * ph:(j + 1) * ph, i * pw:(i + 1) * pw] = a
+        self.kept[res] = (whole, w, e, s, n)
+
+    def sample(self, lat, lon, res):
+        a, w, e, s, n = self.kept[res]
+        u, v = (lon - w) / (e - w) * a.shape[1] - 0.5, (n - lat) / (n - s) * a.shape[0] - 0.5
+        f = bilinear(a, u, v)
+        return f.astype(np.float32), ((f.max(axis=2) > 2) if self.picture else (np.abs(f) < 9000)).astype(np.float32)
+
+
+class Rough:
+    """Ground nobody has seen: each size adds only bumps a few of its own steps wide, so that together they go on where the maps stop."""
+
+    def __init__(self, seed, craters=0.0, bumps=0.0, sizes=3):
+        self.seed, self.craters, self.bumps, self.sizes, self.lists = seed, craters, bumps, sizes, {}
+
+    def holes(self, k, step):
+        """All the craters of one size: x, z, radius and how worn down each is."""
+        if k not in self.lists:
+            roll, reach = np.random.default_rng(self.seed * 10 + k), (4, 3, 3)[k] * SIZE[k] * 1.05
+            r = 1.6 * step * (1 - roll.random(60000) * (1 - (1 / 4) ** 1.9)) ** (-1 / 1.9)
+            n = int(np.searchsorted(np.cumsum(math.pi * r * r), self.craters * (2 * reach) ** 2))
+            self.lists[k] = np.stack([roll.uniform(-reach, reach, n), roll.uniform(-reach, reach, n), r[:n], roll.random(n) ** 0.6], axis=1)
+        return self.lists[k]
+
+    def noise(self, x, z, wide, salt):
+        u, v = x / wide, z / wide
+        i, j = np.floor(u).astype(np.int64), np.floor(v).astype(np.int64)
+        f, g = u - i, v - j
+        f, g = f * f * f * (f * (f * 6 - 15) + 10), g * g * g * (g * (g * 6 - 15) + 10)
+        def at(a, b):
+            h = (a * 374761393 + b * 668265263 + (self.seed * 31 + salt) * 1442695041) & 0xffffffff
+            h = ((h ^ (h >> 13)) * 1274126177) & 0xffffffff
+            return ((h ^ (h >> 16)) & 0xffff) / 32767.5 - 1
+        return (at(i, j) * (1 - f) + at(i + 1, j) * f) * (1 - g) + (at(i, j + 1) * (1 - f) + at(i + 1, j + 1) * f) * g
+
+    def shape(self, k, x, z, step):
+        """Metres to add to the heights, and by how much to change the brightness."""
+        up, tone = np.zeros(x.shape, np.float32), np.zeros(x.shape, np.float32)
+        if k >= self.sizes:
+            return up, tone
+        for o, wide in enumerate((3.1, 5.3, 9.7)):
+            n = self.noise(x + 0.31 * z, z - 0.27 * x, wide * step, k * 8 + o)
+            up += n * self.bumps * wide * step
+            tone += n * 0.05
+        x0, x1, z0, z1 = x.min(), x.max(), z.min(), z.max()
+        for cx, cz, r, worn in self.holes(k, step) if self.craters else ():
+            far = 2.6 * r
+            if cx < x0 - far or cx > x1 + far or cz < z0 - far or cz > z1 + far:
+                continue
+            a, b = np.searchsorted(x[0], (cx - far, cx + far))
+            c, d = np.searchsorted(z[:, 0], (cz - far, cz + far))
+            if a == b or c == d:
+                continue
+            q = np.hypot(x[c:d, a:b] - cx, z[c:d, a:b] - cz) / r
+            deep = r * 0.34 * (1 - 0.85 * worn)
+            up[c:d, a:b] += np.where(q < 1, deep * (q * q * 1.22 - 1), deep * 0.22 * np.exp(-(q - 1) * 3.2) * np.clip((2.6 - q) / 0.6, 0, 1))
+            tone[c:d, a:b] += 0.16 * (1 - worn) ** 2 * np.exp(-np.maximum(q - 0.7, 0) * 2)
+        return up, tone
+
+
+# ---- The places ----
 
 def viking():
     return Tiles('viking', 'https://trek.nasa.gov/tiles/Mars/EQ/Mars_Viking_MDIM21_ClrMosaic_global_232m/1.0.0/default/default028mm/{z}/{y}/{x}.jpg', 'plain', MARS, (2, 7))
@@ -396,7 +552,43 @@ def apollo_17():
     return apollo(('M129086118.nd.gcs', 15), 'A17_60x60km.eq', heights, Plate('apollo-17-picture', maps + 'APOLLO17_ORTHOMOSAIC_50CM.TIFF', MOON, middle=30.7))
 
 
+def mercury(heights, pictures):
+    wide = Grey('mercury-166m', USGS + 'mosaic/Mercury_MESSENGER_MDIS_Basemap_BDR_Mosaic_Global_166m.tif', MERCURY)
+    low = Rows('mercury-665m', USGS + 'mosaic/Mercury_Messenger_USGS_DEM_Global_665m_v2.tif', MERCURY, middle=180)  # Its label says 0, but its craters say 180.
+    low.calm = (2.0, 2.0)
+    fine, near = Archive(heights), Archive(pictures, True)
+    return dict(pictures=[[], [], [near], [near, wide], [wide]], heights=[[], [], [], [fine], [low]], low=[fine])
+
+
+def venus(stereo):
+    radar = Grey('venus-75m', USGS + 'mosaic/Venus_Magellan_LeftLook_mosaic_global_75m.tif', VENUS)
+    low = Whole('venus-4641m', 'https://planetarymaps.usgs.gov/mosaic/Venus_Magellan_Topography_Global_4641m_v02.tif', VENUS)
+    low.calm = (1.3, 1.3)
+    if not stereo:
+        return dict(pictures=[[], [], [], [radar], [radar]], heights=[[], [], [], [], [low]])
+    # No picture format at all, just numbers in rows, counted from another zero.
+    about = CACHE / 'venus-600m.json'
+    if not about.exists():
+        about.write_text(json.dumps(dict(url='https://pds-geosciences.wustl.edu/mgn/urn-nasa-pds-magellan_stereo_topography/data/mosaic_allstereo.img', at=0, width=34505, height=21549, type='<f4',
+                                         t=[600, 0, -1690078.35735304, 0, -600, 8143885.38509742], empty=None, scale=1)))
+    fine = Rows('venus-600m', '', 6051800.0)
+    fine.zero, fine.calm, fine.squares = 11000.0, (1.1, 1.1), True
+    return dict(pictures=[[], [], [], [radar], [radar]], heights=[[], [], [], [], [low]], low=[fine])
+
+
+def grand_canyon():
+    photo = Service('naip-photos', 'imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPPlus', True)
+    tiles = Tiles('usgs-photos', 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', 'mercator', 6378137.0, (4, 16), south=False)
+    lidar = Service('3dep-heights', 'elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation')
+    return dict(pictures=[[photo], [tiles], [tiles], [tiles], [tiles]], heights=[[lidar]] * 5)
+
+
 SITES = {
+    'cunningham': dict(body='mercury', lat=29.9968, lon=157.069, make=lambda: mercury(['CNGHM08_DM_78', 'CNGHM09_DM_78', 'CNGHMMS_DM_105'], ['CNGHM08_O1_29', 'CNGHM09_O1_29', 'CNGHM05_O1_26', 'CNGHM01_O1_26']), rough=Rough(5, 0.12, 0.012)),
+    'catullus': dict(body='mercury', lat=21.6516, lon=292.59, make=lambda: mercury(['CATLS01_DM_84'], ['CATLS01_O1_28']), rough=Rough(9, 0.12, 0.012)),
+    'venera-13': dict(body='venus', lat=-7.5, lon=303.0, make=lambda: venus(False), rough=Rough(13, 0, 0.012)),
+    'diana-chasma': dict(body='venus', lat=-14.188, lon=155.119, make=lambda: venus(True), rough=Rough(21, 0, 0.018)),
+    'grand-canyon': dict(body='earth', lat=36.09265, lon=-112.12253, make=grand_canyon),
     'jezero': dict(body='mars', lat=18.44462715, lon=77.45088572, make=jezero, way='M20'),
     'gale': dict(body='mars', lat=-4.589467, lon=137.441633, make=gale, way='MSL'),
     'apollo-11': dict(body='moon', lat=0.67416, lon=23.47314, make=lambda: apollo(('LRO_NAC_Apollo11_Mosaic_p', 15), 'A11_60x60km.eq', lroc('APOLLO11'))),
@@ -411,8 +603,10 @@ class Site:
     def __init__(self, name):
         self.name, d = name, SITES[name]
         self.body, self.lat, self.lon = d['body'], d['lat'], d['lon']
-        self.radius = MARS if self.body == 'mars' else MOON
-        self.pictures, self.heights = (d['make']()[k] for k in ('pictures', 'heights'))
+        self.radius, made = RADIUS[self.body], d['make']()
+        self.pictures, self.heights = made['pictures'], made['heights']
+        # Finer heights laid into the widest ones, for when these are too coarse to show what the finer ones know.
+        self.low, self.rough = made.get('low', []), d.get('rough')
         self.route = [] if 'way' not in d else self.path(d['way'])
         self.tiles = [{} for _ in range(LEVELS)]
         self.ground = [{} for _ in range(LEVELS)]
@@ -502,6 +696,10 @@ class Site:
         z = j * SIZE[k] + (np.arange(-margin, per + margin) + 0.5) * px
         return self.place(*np.meshgrid(x, z)), px
 
+    def metres(self, k, i, j, per, margin):
+        px = SIZE[k] / per
+        return np.meshgrid(i * SIZE[k] + (np.arange(-margin, per + margin) + 0.5) * px, j * SIZE[k] + (np.arange(-margin, per + margin) + 0.5) * px)
+
     def tones(self):
         """How much brighter each further source of the widest map has to be to go with the first."""
         x = (np.arange(256) - 127.5) * 1024
@@ -530,7 +728,7 @@ class Site:
                 detail, soft = f * self.gain[n], self.feather(w, 40) if n + 1 < len(self.pictures[k]) else w
             else:
                 # Parts of a mosaic are in colour and parts are grey: each is compared with its own surroundings.
-                coloured = (uniform_filter((np.ptp(f, axis=2) > 5).astype(np.float32), 9) > 0.5).astype(np.float32)
+                coloured = np.ones_like(w) if self.body == 'earth' else (uniform_filter((np.ptp(f, axis=2) > 5).astype(np.float32), 9) > 0.5).astype(np.float32)
                 detail, soft = np.zeros_like(f), np.zeros_like(w)
                 for part in (coloured * w, (1 - coloured) * w):
                     if part.max() == 0:
@@ -549,6 +747,8 @@ class Site:
             base = self.larger(k, 'picture', i * PX - margin, j * PX - margin, PX + 2 * margin, PX + 2 * margin)
             calm = np.stack([gaussian_filter(base[..., c], blur) for c in range(3)], axis=2)
             out = base + (calm - base) * have[..., None] + calm * out
+            if self.rough:
+                out *= 1 + self.rough.shape(k, *self.metres(k, i, j, PX, margin), px)[1][..., None]
         return np.clip(out, 0, 255)[inner, inner].astype(np.float16)
 
     def height(self, k, i, j):
@@ -556,7 +756,11 @@ class Site:
         (lat, lon), px = self.grid(k, i, j, POSTS, margin)
         inner, n = slice(margin, -margin), POSTS + 2 * margin
         if k == LEVELS - 1:
-            return self.heights[k][0].sample(lat, lon, px)[0][inner, inner]
+            out = self.heights[k][0].sample(lat, lon, px)[0]
+            for source, off in zip(self.low, self.off):
+                f, w = source.sample(lat, lon, px)
+                out += self.feather(w, 9) * (f - out - off)
+            return out[inner, inner]
         out, have = np.zeros((n, n), np.float32), np.zeros((n, n), np.float32)
         for source in self.heights[k]:
             f, w = source.sample(lat, lon, px)
@@ -569,7 +773,10 @@ class Site:
             if have[inner, inner].min() > 0.995:
                 break
         base = self.larger(k, 'height', i * POSTS - margin, j * POSTS - margin, n, n)
-        return (base + (gaussian_filter(base, blur) - base) * have + out)[inner, inner]
+        out = base + (gaussian_filter(base, blur) - base) * have + out
+        if self.rough:
+            out += self.rough.shape(k, *self.metres(k, i, j, POSTS, margin), px)[0]
+        return out[inner, inner]
 
     def prepare(self, k):
         """Heights for all tiles of one size are fetched together."""
@@ -580,8 +787,17 @@ class Site:
         for source in self.heights[k]:
             source.prepare(lat, lon, per)
         for source in self.pictures[k]:
-            if isinstance(source, Plate):
+            if isinstance(source, (Plate, Grey, Service)):
                 source.prepare(lat, lon, size / PX)
+        if k == LEVELS - 1:
+            # Two surveys rarely agree on where zero is.
+            self.off = []
+            lat, lon = self.place(*np.meshgrid(x[2:-2], z[2:-2]))
+            for source in self.low:
+                source.prepare(*self.place(*np.meshgrid(x, z)), per)
+                (f, w), (g, _) = source.sample(lat, lon, per), self.heights[k][0].sample(lat, lon, per)
+                self.off.append(float(np.median((f - g)[w > 0])))
+                print(f'{self.name}: finer heights stand {self.off[-1]:.0f} m higher', flush=True)
 
     def build(self):
         started, folder = time.time(), ROOT / 'public' / 'ground' / self.name
@@ -600,7 +816,7 @@ class Site:
                     self.tiles[k][t], self.ground[k][t] = p, h
                 print(f'{self.name}: size {k}, {len(made)} tiles, {time.time() - started:.0f} s', flush=True)
         zero = float(self.window(0, 'height', 0, 0, 2).mean())
-        grey = self.body == 'moon'
+        grey = self.body in ('moon', 'mercury', 'venus')
         self.white = max(60.0, float(np.percentile(np.concatenate([t[::16, ::16, 0].ravel() for ts in self.tiles for t in ts.values()]), 99.8)) * 1.3) if grey else 0
         for old in folder.glob('*.bin'):
             old.unlink()
@@ -620,8 +836,10 @@ class Site:
         if grey:
             # These count light evenly, and the Moon is dark: spread its greys the way screens do.
             v = np.clip(picture[..., 1] / self.white, 0, 1)
-            picture = np.repeat((255 * np.where(v < 0.0031308, v * 12.92, 1.055 * v ** (1 / 2.4) - 0.055) + 0.5).astype(np.uint8)[..., None], 3, axis=2)
-        else:
+            # Radar already counts in steps of loudness.
+            v = v if self.body == 'venus' else np.where(v < 0.0031308, v * 12.92, 1.055 * v ** (1 / 2.4) - 0.055)
+            picture = np.repeat((255 * v + 0.5).astype(np.uint8)[..., None], 3, axis=2)
+        elif self.body == 'mars':
             # Whatever moved between the camera's three colours has a rainbow edge, the rover itself most of all. Colour is kept only where it is wider than that.
             picture = picture.astype(np.float32)
             light = picture @ np.array([0.3, 0.59, 0.11], np.float32)

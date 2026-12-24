@@ -14,7 +14,7 @@ import { LY, type Star } from '../space/stars'
 import { AU } from '../space/ephemeris'
 import type { Space } from '../space/engine'
 import { cloudNote } from '../space/weather'
-import { LANDINGS, landingOf, type LandingSite } from '../ground/sites'
+import { airOf, LANDINGS, landingOf, sunAt, type LandingSite } from '../ground/sites'
 import { isPast, momentOf, reducedMotion, setState, useSpace } from '../space/store'
 import Photo from './Photo'
 import { Hear } from './Sound'
@@ -259,9 +259,9 @@ export default function ObjectPanel(props: Props) {
       )}
       {LANDINGS.some((s) => s.body === id) && (
         <>
-          <Heading>Land there</Heading>
+          <Heading>{LANDINGS.some((s) => s.body === id && airOf(s)) ? 'Fall into its clouds' : 'Land there'}</Heading>
           <ul className="space-y-1.5">
-            {LANDINGS.filter((s) => s.body === id).map((s) => <li key={s.id}><button type="button" className="quiet" onClick={() => onLand(s)}>{s.name}</button> <span className="text-sm text-dust">{s.pin}</span></li>)}
+            {LANDINGS.filter((s) => s.body === id).map((s) => <li key={s.id}><button type="button" className="quiet" onClick={() => onLand(s)}>{s.name}</button> <span className="text-sm text-dust">{s.pin}{space && /mercury|venus/.test(id) && sunAt(s, space.time).height < 0 ? ', night there now' : ''}</span></li>)}
           </ul>
         </>
       )}
