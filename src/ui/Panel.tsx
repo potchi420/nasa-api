@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-/** One panel for everything: down the right side on wide screens, up from the bottom on phones. */
-export default function Panel({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const [small, setSmall] = useState(false)
+/** One panel for everything: down the right side on wide screens, up from the bottom on phones. `folded` starts it small on a phone, for when the view matters more, and `onFold` says whether it is. */
+export default function Panel({ title, folded = false, onFold, onClose, children }: { title: string; folded?: boolean; onFold: (small: boolean) => void; onClose: () => void; children: ReactNode }) {
+  const [small, setSmall] = useState(() => folded && matchMedia('(max-width: 47.99rem)').matches)
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => { body.current?.scrollTo(0, 0) }, [title])
+  useEffect(() => onFold(small), [small, onFold])
   return (
     <section aria-label={title} className={`panel ${small ? 'panel-small' : ''}`}>
       <header className="flex items-start gap-3 px-5 pt-4 pb-3">

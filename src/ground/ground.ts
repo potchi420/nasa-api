@@ -267,7 +267,7 @@ export class Ground {
     this.ride = { up: true, start: clock, duration, from: { dist: this.dist, yaw: this.yaw, pitch: this.pitch }, to: { dist: this.world.handover, yaw: yaw - Math.round((yaw - this.yaw) / (2 * Math.PI)) * 2 * Math.PI, pitch: Math.PI / 2 }, then }
   }
   get riding() { return this.ride !== null }
-  drag(dx: number, dy: number, held: boolean) {
+  drag(dx: number, dy: number, held: boolean, _turn = false) {
     if (this.ride) return
     this.yaw -= dx * 0.0042
     this.pitch = clamp(this.pitch + dy * 0.0036, -0.75, 1.5)
@@ -275,7 +275,7 @@ export class Ground {
     this.touched = true
   }
   halt() { this.spin = [0, 0] }
-  zoom(factor: number) {
+  zoom(factor: number, _at?: [number, number]) {
     if (this.ride) return
     if (factor > 1 && this.goal * factor > HIGHEST) return this.onUp?.()
     this.goal = clamp(this.goal * factor, CLOSEST, HIGHEST)

@@ -55,3 +55,11 @@ export interface Discovery { name: string; diameterKm: number | null; kind: stri
 export interface Weather { mean: number; max: number; min: number; rainMm: number; windMs: number; cloud: number | null }
 export interface Flyby { name: string; time: string; lunar: number; speedKms: number; h: number }
 export interface Study { title: string; summary: string; url: string }
+
+/** Who has to be named next to a map, with the logo and the link they ask for. */
+export interface Credit { text: string; link?: string; logo?: string }
+/** What a browser needs to fetch Google's photographed cities. */
+export interface CityPass { url: string; credits: Credit[] }
+
+/** A place on Earth found by name, and how many metres away to look at it from. */
+export interface Place { name: string; where: string; lat: number; lon: number; dist: number }

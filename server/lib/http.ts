@@ -1,10 +1,10 @@
 export class SourceError extends Error {}
 
 /** Fetches JSON with a timeout. Errors never contain the URL, because it can hold the API key. */
-export async function getJson(source: string, url: URL | string, timeoutMs = 9000): Promise<unknown> {
+export async function getJson(source: string, url: URL | string, timeoutMs = 9000, headers?: Record<string, string>): Promise<unknown> {
   let res: Response
   try {
-    res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) })
   } catch {
     throw new SourceError(`${source} did not answer in time`)
   }

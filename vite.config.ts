@@ -15,7 +15,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://localhost:3001',
+      // Written out like this, the API gets to see the address of the site and not its own.
+      '/api': { target: 'http://localhost:3001' },
       // The same rule as in vercel.json: link previews get a small page with the headline of the day.
       '/day': { target: 'http://localhost:3001', bypass: (req) => (previewers.test(req.headers['user-agent'] ?? '') ? undefined : '/index.html') },
     },

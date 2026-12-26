@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Body, Equator, Observer } from 'astronomy-engine'
+import { Body, Equator, Horizon, Observer } from 'astronomy-engine'
 import { dayFacts, moonPhaseName } from '../src/day/sky'
 import { AU, axesAt, cross, DAY_MS, dot, length, lockedAxes, moonAt, orbitAt, passAt, passOf, planetAt, PLANETS, sub, latLon, surfacePoint, unit } from '../src/space/ephemeris'
 
@@ -34,6 +34,23 @@ describe('globes', () => {
     expect(sun.lat).toBeCloseTo(0, 0)
     expect(sun.lon).toBeGreaterThan(1)
     expect(sun.lon).toBeLessThan(3)
+  })
+  it('has the Sun at the right height over any place, in every year', () => {
+    for (const year of [1900, 1945, 1969, 1998, 1999, 2000, 2001, 2012, 2026, 2034]) for (const when of ['01-05T12:00Z', '04-20T03:20Z', '07-14T12:00Z', '10-30T19:45Z']) {
+      const t = at(`${year}-${when}`), axes = axesAt('earth', t), sun = unit(sub([0, 0, 0], planetAt('earth', t)))
+      for (const [lat, lon] of [[48.86, 2.29], [35.66, 139.7], [40.7, -74], [-22.95, -43.2], [14.6, 121]]) {
+        const seen = new Observer(lat, lon, 0), eq = Equator(Body.Sun, new Date(t), seen, true, true)
+        const height = (Math.asin(dot(sun, surfacePoint(axes, lat, lon))) * 180) / Math.PI
+        expect(Math.abs(height - Horizon(new Date(t), seen, eq.ra, eq.dec).altitude), `${year}-${when} at ${lat}, ${lon}`).toBeLessThan(0.05)
+      }
+    }
+  })
+  it('drops the shadow of the 1999 eclipse on Romania', () => {
+    // NASA's eclipse tables put the greatest eclipse at 11:03 UTC, 45.1 north and 24.3 east.
+    const t = at('1999-08-11T11:03:00Z'), moon = moonAt('moon', t), way = unit(sub(moon, sub([0, 0, 0], planetAt('earth', t))))
+    const b = dot(way, moon), shadow = latLon(axesAt('earth', t), sub(moon, way.map((x) => x * (b + Math.sqrt(b * b - length(moon) ** 2 + 6371 ** 2))) as [number, number, number]))
+    expect(Math.abs(shadow.lat - 45.1)).toBeLessThan(1)
+    expect(Math.abs(shadow.lon - 24.3)).toBeLessThan(1.5)
   })
   it('lights the north in June and keeps the axes at right angles', () => {
     const t = at('2020-06-21T12:00:00Z'), axes = axesAt('earth', t)

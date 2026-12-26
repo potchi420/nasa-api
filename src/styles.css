@@ -78,6 +78,26 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
 .landmark { position: absolute; top: 0; left: 0; visibility: hidden; white-space: nowrap; margin: -1.9rem 0 0 0; padding-left: 0.4rem; border-left: 1px solid #fff; height: 1.9rem; font: 600 0.85rem/1 var(--font-sans); color: #fff; text-shadow: 0 0 3px var(--color-ink), 0 0 6px rgb(7 8 15 / 0.9), 0 0 10px rgb(7 8 15 / 0.7); }
 /* A bright sky would swallow the menu. */
 .top-shade { position: absolute; inset: 0 0 auto; height: 7rem; pointer-events: none; background: linear-gradient(rgb(7 8 15 / 0.94), rgb(7 8 15 / 0.82) 52%, transparent); }
+.town { position: absolute; top: 0; left: 0; white-space: nowrap; color: #fff; text-shadow: 0 0 3px var(--color-ink), 0 0 6px rgb(7 8 15 / 0.9), 0 0 10px rgb(7 8 15 / 0.7); }
+.town-big { font: 650 1rem/1 var(--font-sans); }
+.town-small { font: 550 0.85rem/1 var(--font-sans); }
+.map-credits { position: absolute; z-index: 8; left: 0; bottom: 6.2rem; max-width: min(44rem, 100%); padding: 0.15rem 1rem; background: rgb(7 8 15 / 0.72); font-size: 0.75rem; line-height: 1.4; color: var(--color-moon); pointer-events: none; }
+.map-credits a { text-decoration: underline; text-underline-offset: 0.15em; pointer-events: auto; }
+/* Google wants its logo between 16 and 19 pixels high, with 10 free pixels around it, next to its own names and away from other logos. */
+.map-credits-photos { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 3rem; padding: 0.65rem 1rem 0.4rem; }
+.map-credits-photos p { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.75rem; }
+.map-credits-photos p:first-child { flex-wrap: nowrap; }
+.map-credits-photos img { width: auto; max-width: none; }
+.google-maps { font: 400 0.875rem/1.4 Roboto, Arial, sans-serif; letter-spacing: normal; white-space: nowrap; color: #fff; }
+/* They may never be covered. */
+.has-panel .map-credits { max-width: min(44rem, 100% - 27rem); }
+.map-credits ~ .hearing { bottom: 12rem; }
+@media (max-width: 47.99rem) {
+  .has-panel .map-credits { max-width: 100%; bottom: calc(50svh + 6.6rem); }
+  .has-panel:has(.panel-small) .map-credits { bottom: 11rem; }
+  .map-credits ~ .hearing { bottom: auto; }
+  .map-credits-photos { gap: 0.6rem 3rem; padding-block: 0.65rem 0.35rem; }
+}
 .pin { width: 0; height: 0; z-index: 1; }
 .pin::before { content: ''; position: absolute; left: -5px; top: -5px; width: 10px; height: 10px; border-radius: 50%; background: var(--color-moon); border: 2px solid var(--color-ink); }
 .pin::after { content: ''; position: absolute; inset: -14px; }
@@ -147,6 +167,9 @@ body { font-size: 1.0625rem; line-height: 1.55; overscroll-behavior: none; }
   background: rgb(7 8 15 / 0.78); font-size: 0.9rem; line-height: 1.3; color: var(--color-moon); animation: arrive 900ms both; transition: opacity 900ms;
 }
 button.hearing { cursor: pointer; }
+/* Two at once: the first one steps aside. */
+.hearing:has(~ .hearing) { margin-bottom: 2.6rem; }
+@media (max-width: 47.99rem) { .hearing:has(~ .hearing) { margin: 2.6rem 0 0; } }
 button.hearing:hover span { text-decoration: underline; text-decoration-color: var(--color-sun); text-underline-offset: 0.25em; }
 .hearing svg { flex: none; width: 1.1rem; height: 1.1rem; fill: none; stroke: var(--color-sun); stroke-width: 1.6; stroke-linecap: round; }
 .hearing-gone { opacity: 0; }

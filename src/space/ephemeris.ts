@@ -1,4 +1,4 @@
-import { Body as Star, GeoMoon, HelioVector, JupiterMoons, KM_PER_AU, RotationAxis } from 'astronomy-engine'
+import { Body as Star, GeoMoon, HelioVector, JupiterMoons, KM_PER_AU, RotationAxis, Rotation_EQD_EQJ, SiderealTime } from 'astronomy-engine'
 import type { Asteroid, Orbit } from '../../shared/types'
 
 export type Vec = [number, number, number]
@@ -75,6 +75,7 @@ export interface Axes { prime: Vec; north: Vec; east: Vec }
 
 /** Which way a globe is turned: where its north pole and its 0° and 90° east meridians point. */
 export function axesAt(id: string, time: number): Axes {
+  if (id === 'earth') return earthAxes(new Date(time))
   const axis = RotationAxis(id === 'sun' ? Star.Sun : id === 'moon' ? Star.Moon : PLANETS[id].star, new Date(time))
   const n: Vec = [axis.north.x, axis.north.y, axis.north.z]
   const node = unit([-n[1], n[0], 0])
@@ -84,6 +85,13 @@ export function axesAt(id: string, time: number): Axes {
   const prime: Vec = [node[0] * c + side[0] * s, node[1] * c + side[1] * s, node[2] * c + side[2] * s]
   const east = cross(n, prime)
   return { prime: fromEquator(...prime), north: fromEquator(...n), east: fromEquator(...east) }
+}
+
+/** The Earth's pole points almost exactly along the pole of the fixed axes, so the way it leans says nothing about how far the globe has turned. The time by the stars does. */
+function earthAxes(date: Date): Axes {
+  const { rot } = Rotation_EQD_EQJ(date), w = (SiderealTime(date) * Math.PI) / 12, c = Math.cos(w), s = Math.sin(w)
+  const fixed = (x: number, y: number, z: number) => fromEquator(rot[0][0] * x + rot[1][0] * y + rot[2][0] * z, rot[0][1] * x + rot[1][1] * y + rot[2][1] * z, rot[0][2] * x + rot[1][2] * y + rot[2][2] * z)
+  return { prime: fixed(c, s, 0), north: fixed(0, 0, 1), east: fixed(-s, c, 0) }
 }
 
 /** Moons other than ours keep one face to their planet. */

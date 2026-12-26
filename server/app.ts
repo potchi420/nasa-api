@@ -3,12 +3,14 @@ import { dayProblem, daysBetween, today } from '../shared/dates.js'
 import { SourceError } from './lib/http.js'
 import { headlineOf, shareCard, sharePage } from './share.js'
 import { getPicture } from './sources/apod.js'
+import { getPass } from './sources/cities.js'
 import { getSun } from './sources/donki.js'
 import { getEvents } from './sources/eonet.js'
 import { getEpic } from './sources/epic.js'
 import { getFireball } from './sources/fireball.js'
 import { getMars } from './sources/mars.js'
 import { getAsteroids } from './sources/neows.js'
+import { getPlaces } from './sources/places.js'
 import { getStudies } from './sources/osdr.js'
 import { getWeather } from './sources/power.js'
 import { getSatellites } from './sources/satellites.js'
@@ -61,6 +63,37 @@ app.get('/api/weather/:day', (req, res) => {
   const problem = dayProblem(day) ?? (Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? null : 'That is not a place on Earth.')
   if (problem) return void res.status(400).json({ error: problem })
   return answer(res, keepFor(day), () => getWeather(day, Number(lat.toFixed(2)), Number(lon.toFixed(2))))
+})
+
+const cityToken = () => process.env.CESIUM_ION_TOKEN?.trim()
+/** The address of this site when one of its own pages is asking, and otherwise nothing. Browsers say so themselves, and old ones at least name the page. */
+const ownPage = (req: Request) => {
+  const site = req.get('sec-fetch-site'), page = req.get('referer')
+  if (!page || !URL.canParse(page)) return null
+  const { host, origin } = new URL(page)
+  return (site ? site === 'same-origin' : host === req.get('host')) ? `${origin}/` : null
+}
+/** Whether there are photographed cities to ask for. Asking for the pass itself counts towards the monthly share, so that waits until someone goes down to Earth. */
+app.get('/api/streets', (_req, res) => void res.json({ photos: Boolean(cityToken()) }))
+app.get('/api/streets/pass', async (req, res) => {
+  const token = cityToken()
+  if (!token) return void res.status(404).json({ error: 'There is no token for the photographed cities.' })
+  // Nobody else may use up the share of this site.
+  const from = ownPage(req)
+  if (!from) return void res.status(403).json({ error: 'This is only for the pages of this site.' })
+  res.set('Cache-Control', 'no-store')
+  try {
+    res.json(await getPass(token, from))
+  } catch (error) {
+    if (!(error instanceof SourceError)) console.error(error)
+    res.status(502).json({ error: error instanceof SourceError ? error.message : 'Something went wrong on our side' })
+  }
+})
+
+app.get('/api/places', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : ''
+  if (q.length < 3 || q.length > 100) return void res.status(400).json({ error: 'Type at least three letters.' })
+  return answer(res, 86_400, () => getPlaces(q))
 })
 
 const word = (value: unknown) => (typeof value === 'string' && /^[a-z0-9-]{1,40}$/.test(value) ? value : undefined)

@@ -8,6 +8,7 @@ import { getState, isPast, momentOf, setState, useSpace, type Pin } from './spac
 import { collection, ready, useDayData, type Exoplanet, type Flight, type Spacewalk, loadCosmic, on, type Cosmic } from './day/data'
 import { loadEarthImage, loadOverlay, type EarthImage, loadSunPhoto, overlayFor } from './day/images'
 import { arrivalOn, heardThere, landingOf, type LandingSite } from './ground/sites'
+import { readPlace, writePlace, type Goal } from './streets/geo'
 import { buildMoments, daylightAt, eventPins, tourOf, type Moment, spotPins } from './day/moments'
 import { REWIND, type Reel } from './film/script'
 import { soundsOf } from './sound/cues'
@@ -15,6 +16,7 @@ import { sound } from './sound/sound'
 import ArchivePanel from './ui/ArchivePanel'
 import DayPanel from './ui/DayPanel'
 import Film from './ui/Film'
+import StreetsPanel, { MapCredits } from './ui/StreetsPanel'
 import GroundPanel from './ui/GroundPanel'
 import Intro from './ui/Intro'
 import ObjectPanel from './ui/ObjectPanel'
@@ -30,17 +32,19 @@ export type Loaded<T> = { status: 'loading' | 'none' } | { status: 'ready'; data
 
 function readAddress() {
   const wanted = window.location.pathname.match(/^\/day\/([^/]+)\/?$/)?.[1] ?? null
-  const query = new URLSearchParams(window.location.search), land = landingOf(query.get('land') ?? undefined), at = land?.body ?? query.get('at')
+  const query = new URLSearchParams(window.location.search), land = landingOf(query.get('land') ?? undefined), place = readPlace(query.get('place')), at = land?.body ?? query.get('at')
   const problem = wanted && wanted <= today() ? dayProblem(wanted) : wanted && !/^20[23]\d-\d\d-\d\d$/.test(wanted) ? dayProblem(wanted) : null
-  return { day: problem ? null : wanted, at, land, problem, film: !problem && !!wanted && isPast(wanted) && query.has('film') }
+  return { day: problem ? null : wanted, at, land, place, problem, film: !problem && !!wanted && isPast(wanted) && query.has('film') }
 }
 
-/** How much of the view is covered on the right and at the bottom, in px. */
-function insetsFor(mode: Mode): [number, number] {
+/** How much of the view is covered on the right and at the bottom, in px, on top of what the menu covers. */
+function insetsFor(mode: Mode, folded = false, streets = false): [number, number] {
   const wide = window.innerWidth >= 768
   if (mode === 'intro') return wide ? [-window.innerWidth * 0.42, 0] : [0, window.innerHeight * 0.42]
   if (mode === 'film') return wide ? [-window.innerWidth * 0.37, window.innerHeight * 0.04] : [0, window.innerHeight * 0.34]
-  return [mode && wide ? 400 : 0, wide ? 60 : mode ? window.innerHeight * 0.52 : 90]
+  // The names of the map makers take up a strip as well.
+  if (wide) return [mode ? 400 : 0, streets ? 130 : 60]
+  return [0, mode && !folded ? window.innerHeight * 0.52 : streets ? 190 : 90]
 }
 
 export default function App() {
@@ -56,16 +60,17 @@ export default function App() {
     if (found.day) setState({ day: found.day })
     return found
   })
-  const [mode, setMode] = useState<Mode>(address.film ? 'film' : address.land ? 'ground' : address.day ? 'day' : address.at ? 'object' : 'intro')
+  const [mode, setMode] = useState<Mode>(address.film ? 'film' : address.land || address.place ? 'ground' : address.day ? 'day' : address.at ? 'object' : 'intro')
   /** A film opened from a link waits to be started. */
   const [waiting, setWaiting] = useState(address.film)
   const [stop, setStop] = useState(0)
+  const [folded, setFolded] = useState(false)
   const day = useSpace((s) => s.day)
   const focus = useSpace((s) => s.focus)
   const overlay = useSpace((s) => s.overlay)
   const sunView = useSpace((s) => s.sunView)
   const failed = useSpace((s) => s.failed)
-  const landed = useSpace((s) => s.landed), site = landingOf(landed?.site)
+  const landed = useSpace((s) => s.landed), site = landingOf(landed?.site), streets = landed?.site === 'streets'
   const data = useDayData(day)
   const [extra, setExtra] = useState<{ flights: Flight[]; spacewalks: Spacewalk[]; planets: Exoplanet[]; stars: Star[]; cosmic?: Cosmic }>({ flights: [], spacewalks: [], planets: [], stars: [] })
   const [earthPhoto, setEarthPhoto] = useState<Loaded<{ satellite: string; day: string; filled: string | null }>>({ status: 'loading' })
@@ -98,6 +103,10 @@ export default function App() {
     setMode('ground')
     void e.land(to, arrivalOn(to, on ?? getState().day))
   }, [])
+  /** Goes down to any place on Earth. */
+  const visit = useCallback((place: Goal) => { setMode('ground'); engine.current?.visit(place) }, [])
+  // Zooming in from space ends up on the map without asking, and then its page takes over from the planet's.
+  useEffect(() => { if (streets) setMode((m) => (m === 'object' ? 'ground' : m)) }, [streets])
   const down = landed?.stage === 'down'
   useEffect(() => {
     if (!down || !site) return
@@ -127,11 +136,12 @@ export default function App() {
         setMode('object')
       }
       if (address.day && address.day !== today()) setState({ rate: 60 })
-      made.setInsets(...insetsFor(address.film ? 'film' : address.day ? 'day' : address.at ? 'object' : 'intro'), true)
+      made.setInsets(...insetsFor(mode, !!address.place, !!address.place), true)
       await made.start(address.day ?? today(), address.at ?? 'earth')
       if (gone) return
       if (address.at && !made.exists(address.at)) { late.current = address.at; select(address.at) }
       if (address.land) void made.land(address.land, arrivalOn(address.land, address.day ?? today()))
+      else if (address.place) made.visit(address.place)
       setSpace(made)
       // To poke at from the console while developing.
       if (import.meta.env.DEV) Object.assign(window, { space: made, sound })
@@ -218,18 +228,28 @@ export default function App() {
 
   // Keep the subject clear of whatever is open.
   useEffect(() => {
-    const fit = () => space?.setInsets(...insetsFor(mode))
+    const fit = () => space?.setInsets(...insetsFor(mode, folded, streets))
     fit()
     window.addEventListener('resize', fit)
     return () => window.removeEventListener('resize', fit)
-  }, [space, mode])
+  }, [space, mode, folded, streets])
 
   useEffect(() => {
     if (mode === 'intro') return
-    const path = mode === 'film' ? `/day/${day}?film` : `${day === today() ? '/' : `/day/${day}`}${landed ? `?land=${landed.site}` : focus.includes(':') || focus === 'earth' ? '' : `?at=${focus}`}`
-    window.history.replaceState(null, '', path)
+    const path = mode === 'film' ? `/day/${day}?film` : `${day === today() ? '/' : `/day/${day}`}${streets ? '' : landed ? `?land=${landed.site}` : focus.includes(':') || focus === 'earth' ? '' : `?at=${focus}`}`
+    // A link to a place stays as it is until you are there, so that a reload on the way down still knows where to.
+    if (!streets && (mode !== 'ground' || landed)) window.history.replaceState(null, '', path)
     document.title = day === today() ? 'The Sky on Your Day' : `Space on ${formatDay(day)}`
-  }, [day, focus, mode, landed])
+  }, [day, focus, mode, landed, streets])
+  // On the map the address follows along, so that it can be shared.
+  useEffect(() => {
+    if (!streets || !space) return
+    const t = setInterval(() => {
+      const s = space.streets, path = `${day === today() ? '/' : `/day/${day}`}?place=${s ? writePlace(s.spotNow, s.dist) : ''}`
+      if (s?.active && !s.moving && path !== window.location.pathname + window.location.search) window.history.replaceState(null, '', path)
+    }, 1000)
+    return () => clearInterval(t)
+  }, [streets, space, day])
 
   const pickDay = useCallback((next: string, open: Mode = 'day', place?: string) => {
     setState({ pin: null, playing: true, rate: 60 })
@@ -310,37 +330,44 @@ export default function App() {
   const close = () => { setMode(null); setState({ pin: null }) }
 
   return (
-    <div className="fixed inset-0 overflow-hidden">
+    <div className={`fixed inset-0 overflow-hidden ${mode && mode !== 'intro' && mode !== 'film' ? 'has-panel' : ''}`}>
       <canvas ref={canvas} tabIndex={0} className="block size-full touch-none" aria-label="The solar system. Drag to turn, scroll to zoom, or use the arrow, plus and minus keys. Use the search box to go to a place by name." role="img" />
       <div ref={labels} aria-hidden className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-300 ${mode === 'intro' ? 'opacity-0' : ''}`} />
       {failed && <p role="alert" className="absolute inset-x-4 top-20 mx-auto max-w-md bg-ink p-4">Your browser couldn't start the 3D view. Try another browser, or turn on hardware acceleration in its settings.</p>}
       {mode !== 'film' && mode !== 'intro' && <div aria-hidden className="top-shade" />}
-      {mode !== 'film' && <TopBar mode={mode === 'sounds' ? 'archive' : mode} space={space} onSelect={select} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />}
+      {mode !== 'film' && <TopBar mode={mode === 'sounds' ? 'archive' : mode} space={space} onSelect={select} onVisit={visit} onMode={(next) => { setMode(next); if (next === 'intro') { setState({ pin: null }); space?.flyTo('earth') } }} />}
       {mode === 'film' && <Film space={space} reel={reel} waiting={waiting} onPlay={() => startFilm(day)} onDone={endFilm} />}
       {mode === 'intro' && <Intro problem={address.problem} ready={!!space} onPick={startFilm} onExplore={() => { setMode('object'); space?.flyTo('earth') }} />}
       {mode === 'object' && (
-        <Panel key="object" title={BODY.get(focus)?.name ?? space?.known(focus)?.name ?? ''} onClose={close}>
-          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onLand={land} onDay={(d) => (/^(star|exo)-/.test(focus) ? pickDay(d, 'day', 'earth') : pickDay(d, 'object'))} />
+        <Panel key="object" onFold={setFolded} title={BODY.get(focus)?.name ?? space?.known(focus)?.name ?? ''} onClose={close}>
+          <ObjectPanel space={space} id={focus} day={day} data={data} earthPhoto={earthPhoto} sunPhoto={sunPhoto} overlayState={over} onSelect={select} onLand={land} onVisit={visit} onDay={(d) => (/^(star|exo)-/.test(focus) ? pickDay(d, 'day', 'earth') : pickDay(d, 'object'))} />
         </Panel>
       )}
       {mode === 'day' && (
-        <Panel key="day" title={formatDay(day)} onClose={close}>
+        <Panel key="day" onFold={setFolded} title={formatDay(day)} onClose={close}>
           <DayPanel day={day} moments={moments} data={data} onShow={show} onSelect={select} onLand={land} onTour={startTour} onFilm={() => startFilm(day)} />
         </Panel>
       )}
       {mode === 'ground' && site && space && (
-        <Panel key="ground" title={site.name} onClose={() => setMode(null)}>
+        <Panel key="ground" onFold={setFolded} title={site.name} onClose={() => setMode(null)}>
           <GroundPanel space={space} site={site} day={day} onLand={land} onDay={(d) => pickDay(d, 'ground')} />
         </Panel>
       )}
+      {mode === 'ground' && streets && space && (
+        <Panel key="streets" onFold={setFolded} title="Earth up close" folded onClose={() => setMode(null)}>
+          <StreetsPanel space={space} onLand={land} onVisit={visit} />
+        </Panel>
+      )}
+      {streets && space && mode !== 'film' && <MapCredits space={space} />}
+      {streets && mode !== 'ground' && mode !== 'film' && <button type="button" className="hearing" onClick={() => setMode('ground')}><span>You are close to the Earth</span></button>}
       {landed && site && mode !== 'ground' && mode !== 'film' && <button type="button" className="hearing" onClick={() => setMode('ground')}><span>You are at {site.name}</span></button>}
       {mode === 'tour' && tour[stop] && (
-        <Panel key="tour" title={formatDay(day)} onClose={close}>
+        <Panel key="tour" onFold={setFolded} title={formatDay(day)} onClose={close}>
           <TourPanel moment={tour[stop]} index={stop} total={tour.length} day={day} space={space} onStep={step} onSelect={select} onDone={() => setMode('day')} />
         </Panel>
       )}
       {(mode === 'archive' || mode === 'sounds') && (
-        <Panel key="archive" title="Archive" onClose={close}>
+        <Panel key="archive" onFold={setFolded} title="Archive" onClose={close}>
           <ArchivePanel key={mode} start={mode === 'sounds' ? 'sounds' : 'library'} onDay={(d) => pickDay(d)} onSelect={select} />
         </Panel>
       )}

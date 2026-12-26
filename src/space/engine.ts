@@ -25,6 +25,8 @@ import type { Fall } from '../ground/fall'
 import type { Ground } from '../ground/ground'
 import type { Plan } from '../ground/layers'
 import { airOf, frameAt, handoverOf, type LandingSite } from '../ground/sites'
+import { HANDOVER, type Goal, type Spot } from '../streets/geo'
+import type { Streets } from '../streets/streets'
 
 const FOV = 40
 const HALF_TAN = Math.tan((FOV * Math.PI) / 360)
@@ -74,6 +76,8 @@ export interface Aim {
   duration?: number
   /** Moment in time to arrive at. The clock runs there during the flight. */
   when?: number
+  /** For a flight that goes on below: how fast its height should still be shrinking on arrival, in e-folds a millisecond. */
+  pace?: number
   /** This flight ends in a landing. */
   landing?: boolean
   /** For a satellite: arrive at a moment of this day when the ground below it is in daylight. */
@@ -83,6 +87,8 @@ export interface Aim {
 export type Drift = [around: number, up: number, away: number]
 
 const RHO = 1.35
+/** How fast the height shrinks on the way down to a street, in e-folds a millisecond. */
+const PACE = 0.0011
 const ease = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2)
 /** Gentler at its fastest, for long flights that are meant to be watched. */
 const glide = (x: number) => 0.5 - Math.cos(Math.PI * x) / 2
@@ -133,6 +139,7 @@ export class Space {
   private stopped = false
   private pointers = new Map<number, [number, number]>()
   private pinch = 0
+  private twist: [number, number] = [0, 0]
   private moved = 0
   private abort = new AbortController()
   private observer: ResizeObserver
@@ -197,6 +204,7 @@ export class Space {
   dispose() {
     this.stopped = true
     this.drop()
+    this.streets?.end()
     this.frames.clear()
     cancelAnimationFrame(this.frame)
     this.abort.abort()
@@ -723,7 +731,7 @@ export class Space {
     this.touch()
   }
 
-  private smallest(body: Body) { return body.kind === 'deep' ? body.radiusKm * (this.deep.get(body.id)?.shape ? 0.045 : 0.25) : body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (hasCloseUp(body.id) ? 1.035 : body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
+  private smallest(body: Body) { return body.id === 'earth' && this.streets && !this.film ? body.radiusKm + 0.15 : body.kind === 'deep' ? body.radiusKm * (this.deep.get(body.id)?.shape ? 0.045 : 0.25) : body.sizeM ? (body.sizeM / 1000) * 0.9 : body.radiusKm * (hasCloseUp(body.id) ? 1.035 : body.kind === 'planet' || body.kind === 'moon' ? 1.12 : 1.5) }
 
   /** Share of the view's height that no panel covers. */
   private room() {
@@ -744,7 +752,7 @@ export class Space {
 
   flyTo(id: string, aim: Aim = {}): void {
     if (this.grounded) return aim.instant ? (this.drop(), this.flyTo(id, aim)) : this.leave(() => this.flyTo(id, aim))
-    if (this.landing && !aim.landing) this.drop()
+    if ((this.landing || this.going) && !aim.landing) this.drop()
     const node = this.nodes.get(id) ?? this.star(id)
     if (!node?.here) return
     if (this.systems.has(id)) this.openSystem(id)
@@ -776,9 +784,11 @@ export class Space {
     if (!Number.isFinite(long) || span < Math.min(w0, w1) * 1e-3) { r0 = NaN; r1 = NaN; long = Math.abs(Math.log(w1 / w0)) / RHO }
     let turn = yaw1 - this.yaw
     turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI
+    const duration = aim.duration ?? clamp(900 + long * 170, 1100, node.body.kind === 'distant' || node.body.kind === 'exoplanet' || node.body.kind === 'deep' || w0 > LY / 50 ? 7000 : 4600), soft = aim.duration ? glide : ease
+    const still = aim.pace ? clamp((aim.pace * duration * (w1 - node.body.radiusKm)) / (w1 * RHO * long), 0, 0.6) : 0
     this.flight = {
-      ease: aim.duration ? glide : ease,
-      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: this.clock, duration: aim.duration ?? clamp(900 + long * 170, 1100, node.body.kind === 'distant' || node.body.kind === 'exoplanet' || node.body.kind === 'deep' || w0 > LY / 50 ? 7000 : 4600),
+      ease: still ? (x) => soft(x) + still * (x * x * x - x * x) : soft,
+      from: sub(this.anchor, this.nodes.get('sun')!.at), fromNode: 'sun', to: id, start: this.clock, duration,
       r0, r1, w0, w1, span, length: long, yaw0: this.yaw, yaw1: this.yaw + turn, pitch0: this.pitch, pitch1,
     }
   }
@@ -835,7 +845,7 @@ export class Space {
   // ---- Standing on the ground ----
 
   /** The ground being flown to or stood on. */
-  ground: Ground | Fall | null = null
+  ground: Ground | Fall | Streets | null = null
   /** On the way there, but still over the globe. */
   private landing: Landing | null = null
   /** The camera belongs to the ground. */
@@ -846,6 +856,7 @@ export class Space {
 
   /** Flies to a site and goes down to stand there at a moment in time. */
   async land(site: LandingSite, when: number) {
+    this.going = null
     if (this.grounded && this.ground?.site.id === site.id) return this.goTo(when)
     if (this.grounded) return this.leave(() => void this.land(site, when))
     this.drop()
@@ -873,7 +884,7 @@ export class Space {
   }
 
   /** Which way the ground view has to be turned to match the way space is held. */
-  private levelYaw(site: LandingSite) { const { east, south } = frameAt(site, this.time); return Math.atan2(-east[1], -south[1]) }
+  private levelYaw(site: LandingSite): number { const { east, south } = frameAt(site, this.time); return Math.atan2(-east[1], -south[1]) }
 
   private touchDown() {
     const l = this.landing, g = this.ground
@@ -887,10 +898,97 @@ export class Space {
     this.marks = l.site.landmarks.map((m) => { const el = document.createElement('span'); el.className = 'landmark'; el.textContent = m.name; this.labels.append(el); return el })
   }
 
+  // ---- Down to the streets ----
+
+  streets: Streets | null = null
+  private streetsCode: Promise<void> | null = null
+  /** A place on Earth being flown to, and from how far away to look at it. */
+  private going: Goal | null = null
+  private towns = new Map<string, HTMLSpanElement>()
+
+  private openStreets() {
+    return (this.streetsCode ??= Promise.all([import('../streets/streets'), fetch('/api/streets').then((r) => r.json() as Promise<{ photos: boolean }>).catch(() => ({ photos: false }))]).then(([{ Streets }, { photos }]) => {
+      if (this.stopped) return
+      this.streets = new Streets(this.renderer, this.sharp, reducedMotion(), photos)
+      this.streets.onUp = () => this.rise()
+      this.touch()
+    }).catch((error) => { console.error(error); this.streetsCode = null }))
+  }
+
+  /** Flies to any place on Earth and goes down to look at it. */
+  visit(place: Goal) {
+    if (this.grounded && this.ground === this.streets && this.streets) { this.streets.goTo(place, place.dist, this.clock); return this.touch() }
+    if (this.grounded) return this.leave(() => this.visit(place))
+    this.drop()
+    void this.openStreets()
+    const node = this.nodes.get('earth')!
+    this.flyTo('earth', { direction: surfacePoint(axesAt('earth', this.time), place.lat, place.lon), distance: node.body.radiusKm + (HANDOVER * 0.985) / 1000, landing: true, pace: PACE })
+    this.going = place
+    setState({ landed: { site: 'streets', stage: 'going' }, pin: null, rate: 1 })
+  }
+
+  /** Near the Earth: gets the map ready, and hands over to it once you are low enough. */
+  private approach() {
+    const node = this.nodes.get('earth')
+    if (this.film || this.grounded || this.landing || this.warp || getState().focus !== 'earth' || !node?.axes || (this.flight && !this.going)) return
+    const height = (this.distance - node.body.radiusKm) * 1000, near = this.going ?? latLon(node.axes, this.direction())
+    if (this.pivot.some((x) => x !== 0) || (height > 1_900_000 && !this.going)) return
+    if (!this.streets) return void this.openStreets()
+    const s = this.streets, down = height <= HANDOVER * 1.002 && this.goal <= this.distance * 1.0005 && !this.flight
+    s.expect(this.going)
+    if (!down) {
+      s.prepare(near, Math.max(height, HANDOVER))
+      s.hold(this.levelYaw(s.site))
+      return s.warm(this.camera.projectionMatrix, this.clock, this.time, this.size as [number, number])
+    }
+    s.enter(near, height, (this.goal - node.body.radiusKm) * 1000, this.toward)
+    this.toward = null
+    this.grounded = true
+    this.ground = s
+    this.closing?.abort()
+    setState({ landed: { site: 'streets', stage: 'down' }, pin: null })
+    if (this.going) { s.goTo(this.going, this.going.dist, this.clock, PACE); this.going = null }
+  }
+
+  /** Back from the map to the globe, without a jump. */
+  private rise() {
+    const s = this.streets
+    if (!s || this.ground !== s) return
+    const at = s.pose().at, up = unit(at), node = this.nodes.get('earth')!
+    this.drop()
+    this.anchor = node.at
+    this.pivot = [0, 0, 0]
+    this.yaw = Math.atan2(up[0], up[2])
+    this.pitch = Math.asin(up[1])
+    this.distance = length(at)
+    this.goal = Math.max(this.distance * 1.03, node.body.radiusKm + (HANDOVER * 1.15) / 1000)
+    this.touch()
+  }
+
+  private placeTowns(s: Streets) {
+    const on = getState().labels, taken: { x: number; y: number }[] = [], seen = new Set<string>()
+    s.label(on)
+    for (const n of s.names) {
+      const key = `${n.name}|${n.kind}`, free = on && n.show && !!n.name && !seen.has(key) && !taken.some((t) => Math.abs(t.x - n.x) < 110 && Math.abs(t.y - n.y) < 24)
+      if (!free) continue
+      seen.add(key)
+      taken.push(n)
+      let el = this.towns.get(key)
+      if (!el) { el = document.createElement('span'); el.className = `town town-${/city|town/.test(n.kind) ? 'big' : 'small'}`; el.textContent = n.name; this.labels.append(el); this.towns.set(key, el) }
+      el.style.transform = `translate(${Math.round(n.x)}px, ${Math.round(n.y)}px) translate(-50%, -50%)`
+    }
+    for (const [key, el] of this.towns) if (!seen.has(key)) { el.remove(); this.towns.delete(key) }
+  }
+
   /** Takes off, and goes on to something else if asked. */
   leave(then?: () => void) {
     const g = this.ground
     if (!g || !this.grounded) { this.drop(); return then?.() }
+    if (g === this.streets) {
+      setState({ landed: { site: 'streets', stage: 'up' } })
+      this.streets.climb(this.clock, () => { this.rise(); if (then) then(); else this.flyTo('earth', { direction: this.direction() }) }, !!then)
+      return this.touch()
+    }
     setState({ landed: { site: g.site.id, stage: 'up' } })
     g.ascend(this.clock, this.levelYaw(g.site), () => {
       const { up } = frameAt(g.site, this.time), node = this.nodes.get(g.site.body)!
@@ -911,13 +1009,17 @@ export class Space {
     this.veil = 1
     this.ground?.dispose()
     this.ground = null
+    if (this.going) this.streets?.expect(null)
+    this.going = null
+    this.towns.forEach((el) => el.remove())
+    this.towns.clear()
     this.marks.forEach((el) => el.remove())
     this.marks = []
     if (getState().landed) setState({ landed: null })
   }
 
   /** A direction in space, as east, up and south where you stand. */
-  private here(g: Ground | Fall, v: Vec): Vec { const { east, up, south } = g.pose(), u = unit(v); return [dot(u, east), dot(u, up), dot(u, south)] }
+  private here(g: Ground | Fall | Streets, v: Vec): Vec { const { east, up, south } = g.pose(), u = unit(v); return [dot(u, east), dot(u, up), dot(u, south)] }
   /** Turns the view on the ground to something in the sky. False when it is below the horizon. */
   lookUp(id: string): boolean {
     const g = this.ground, node = this.nodes.get(id)
@@ -934,7 +1036,8 @@ export class Space {
   private turned = new Quaternion()
   private basis = new Matrix4()
   /** The same as steering, but from the ground. Returns where the eye is. */
-  private stand(g: Ground | Fall, dt: number): Vec {
+  private stand(g: Ground | Fall | Streets, dt: number): Vec {
+    if (g === this.streets) this.streets.hold(this.levelYaw(g.site))
     g.update(this.clock, dt, this.time)
     const { east, up, south, at } = g.pose()
     this.basis.set(east[0], up[0], south[0], 0, east[1], up[1], south[1], 0, east[2], up[2], south[2], 0, 0, 0, 0, 1)
@@ -947,7 +1050,7 @@ export class Space {
     return add(this.anchor, at)
   }
 
-  private placeMarks(g: Ground | Fall) {
+  private placeMarks(g: Ground | Fall | Streets) {
     const on = getState().labels, taken: { x: number; y: number }[] = []
     g.placeMarks(...(this.size as [number, number])).forEach((m, i) => {
       const el = this.marks[i]
@@ -959,11 +1062,25 @@ export class Space {
     })
   }
 
-  zoom(factor: number) {
-    if (this.grounded) { this.ground!.zoom(factor); return this.touch() }
-    const body = this.nodes.get(getState().focus)!.body
-    this.goal = clamp(this.goal * factor, this.smallest(body), FARTHEST)
+  zoom(factor: number, at?: [number, number]) {
+    if (this.grounded) { this.ground!.zoom(factor, at && [(at[0] / this.size[0]) * 2 - 1, 1 - (at[1] / this.size[1]) * 2]); return this.touch() }
+    const node = this.nodes.get(getState().focus)!, { body } = node, middle = body.id === 'earth' ? body.radiusKm : 0
+    this.toward = factor < 1 && at && middle && !this.flight && this.pivot.every((x) => x === 0) ? this.spotAt(node, ...at) : null
+    // The Earth is a place to go down to, so there a step is a share of your height and not of the way to its middle.
+    this.goal = clamp(middle + Math.max(1, this.goal - middle) * factor, this.smallest(body), FARTHEST)
     this.touch()
+  }
+  /** The spot on the Earth that you point at while you zoom in. It stays under the pointer, like on any map. */
+  private toward: Spot | null = null
+  private follow(node: Node, before: number) {
+    if (!this.toward || !node.axes) return
+    const r = node.body.radiusKm, now = this.direction(), spot = surfacePoint(node.axes, this.toward.lat, this.toward.lon), angle = Math.acos(clamp(dot(now, spot), -1, 1))
+    // The line of sight keeps its angle, and meets the ball closer to the middle as you come down.
+    const sight = Math.atan2(r * Math.sin(angle), before - r * Math.cos(angle)), next = Math.asin(Math.min(1, (this.distance * Math.sin(sight)) / r)) - sight, turn = angle - next
+    if (angle < 1e-7 || turn <= 0) return
+    const to = add(scale(now, Math.sin(next) / Math.sin(angle)), scale(spot, Math.sin(turn) / Math.sin(angle)))
+    this.yaw = Math.atan2(to[0], to[2])
+    this.pitch = clamp(Math.asin(clamp(to[1], -1, 1)), -1.5, 1.5)
   }
   orbitBy(yaw: number, pitch: number) { if (this.grounded) { this.ground!.drag(-yaw * 160, pitch * 160, false); return this.touch() } this.spin[0] += yaw; this.spin[1] += pitch; this.touch() }
 
@@ -1038,7 +1155,7 @@ export class Space {
     if (this.stopped) return
     this.frame = requestAnimationFrame(this.loop)
     const { playing, rate } = getState()
-    const lively = this.flight || this.warp || this.landing || (this.grounded && this.ground!.lively) || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1) || this.drift.some((d) => Math.abs(d) > 1e-5) || this.driftGoal.some((d) => d !== 0)
+    const lively = this.going || this.flight || this.warp || this.landing || (this.grounded && this.ground!.lively) || this.pointers.size || now - this.touched < 1500 || (playing && Math.abs(rate) > 1) || this.drift.some((d) => Math.abs(d) > 1e-5) || this.driftGoal.some((d) => d !== 0)
     // At rest nothing moves faster than the hands of a clock, so half the frames are enough.
     if (!lively && !this.dirty && now - this.last < (playing ? 32 : 250)) return
     this.render(now, lively ? 1 : 0)
@@ -1097,8 +1214,10 @@ export class Space {
       this.renderer.render(this.scene, this.camera)
       g.draw(this.here(g, scale(at, -1)), g.site.body === 'moon' || g.site.body === 'earth' ? this.here(g, sub(this.nodes.get(g.site.body === 'moon' ? 'earth' : 'moon')!.at, at)) : null, this.camera.projectionMatrix)
       this.placeMarks(g)
+      if (g === this.streets) this.placeTowns(this.streets)
     } else this.renderer.render(this.scene, this.camera)
     if (this.landing) this.touchDown()
+    this.approach()
     for (const f of this.frames) f(this.time, this.speed)
     if (this.tick % 8 === 0) this.pickStars()
     if (this.tick++ % 12 === 0) { this.report(); this.lookCloser(now) }
@@ -1183,7 +1302,9 @@ export class Space {
       return
     }
     this.anchor = add(target.at, this.pivot)
+    const before = this.distance
     this.distance *= (this.goal / this.distance) ** Math.min(1, passed * 0.011)
+    if (this.distance < before) this.follow(target, before)
     if (Math.abs(this.goal / this.distance - 1) > 1e-3) this.touched = now
     if (this.drift[2] && !this.pointers.size) { const k = Math.exp((this.drift[2] * dt) / 1000); this.goal = clamp(this.goal * k, this.smallest(target.body), FARTHEST); this.distance = clamp(this.distance * k, this.smallest(target.body), FARTHEST) }
     this.yaw += this.spin[0] + turn
@@ -1466,15 +1587,18 @@ export class Space {
     if (!node) return
     if (node.body.id !== getState().focus) return this.onSelect?.(node.body.id)
     if (!node.axes) return
-    // Where on the globe was that? Follow the line of sight to the surface.
+    const at = this.spotAt(node, x, y)
+    if (at) this.onSurface?.(node.body.id, at.lat, at.lon)
+  }
+  /** Where on a globe a point of the screen is. Follows the line of sight to the surface. */
+  private spotAt(node: Node, x: number, y: number): Spot | null {
     const [w, h] = this.size
     this.point.set((x / w) * 2 - 1, 1 - (y / h) * 2, 0.5).applyMatrix4(this.camera.projectionMatrixInverse).applyMatrix4(this.camera.matrixWorld).normalize()
     const ray: Vec = [this.point.x, this.point.y, this.point.z]
     const b = dot(ray, node.rel), c = length(node.rel) ** 2 - node.body.radiusKm ** 2
-    if (b * b < c) return
+    if (!node.axes || b * b < c || b < 0) return null
     const t = b - Math.sqrt(b * b - c)
-    const { lat, lon } = latLon(node.axes, sub([ray[0] * t, ray[1] * t, ray[2] * t], node.rel))
-    this.onSurface?.(node.body.id, lat, lon)
+    return latLon(node.axes, sub([ray[0] * t, ray[1] * t, ray[2] * t], node.rel))
   }
 
   private listen() {
@@ -1491,6 +1615,7 @@ export class Space {
       if (this.pointers.size === 1) this.moved = 0
       this.pinch = 0
       this.spin = [0, 0]
+      this.toward = null
       this.touch()
     })
     on('pointermove', (e) => {
@@ -1505,11 +1630,15 @@ export class Space {
       if (this.flight && this.moved > 6 && !this.film) { this.goal = this.distance; this.finishFlight() }
       if (this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()], gap = Math.hypot(a[0] - b[0], a[1] - b[1])
-        if (this.pinch) this.zoom(this.pinch / gap)
+        if (this.pinch) this.zoom(this.pinch / gap, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2])
+        // On the map, two fingers also turn it, and tilt it when they move up or down together.
+        const lean = Math.atan2(b[1] - a[1], b[0] - a[0]), middle = (a[1] + b[1]) / 2
+        if (this.pinch && this.grounded && this.ground === this.streets) this.ground!.drag((((lean - this.twist[0] + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) / 0.0042, (middle - this.twist[1]) * -0.9, false, true)
+        this.twist = [lean, middle]
         this.pinch = gap
         return
       }
-      if (this.grounded) return this.ground!.drag(now[0] - old[0], now[1] - old[1], true)
+      if (this.grounded) return this.ground!.drag(now[0] - old[0], now[1] - old[1], true, (e.buttons & 6) > 0 || e.ctrlKey || e.shiftKey)
       // Close to the ground a drag should move the surface under the finger, not spin the globe.
       const node = this.nodes.get(getState().focus)
       const pace = (node && !node.body.sizeM && node.body.kind !== 'deep' ? clamp((this.distance - node.body.radiusKm) / node.body.radiusKm, 0.02, 1) : 1) * 0.0052
@@ -1529,8 +1658,10 @@ export class Space {
     on('wheel', (e) => {
       e.preventDefault()
       if (this.flight) return
-      this.zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? 30 : 1), -240, 240) * 0.0016))
+      const r = canvas.getBoundingClientRect()
+      this.zoom(Math.exp(clamp(e.deltaY * (e.deltaMode ? 30 : 1), -240, 240) * 0.0016), [e.clientX - r.left, e.clientY - r.top])
     }, false)
+    on('contextmenu', (e) => { if (this.grounded) e.preventDefault() }, false)
     on('keydown', (e) => {
       const turn: Record<string, [number, number]> = { ArrowLeft: [-0.02, 0], ArrowRight: [0.02, 0], ArrowUp: [0, 0.015], ArrowDown: [0, -0.015] }
       const step: Record<string, [number, number]> = { w: [1, 0], s: [-1, 0], a: [0, -1], d: [0, 1] }, stride = !e.ctrlKey && !e.metaKey && !e.altKey && step[e.key.toLowerCase()]
