@@ -319,10 +319,19 @@ export class Space {
   setEarthPhoto(image: HTMLImageElement | HTMLCanvasElement | null) { (this.globeOf('earth') as EarthGlobe).photo(image) }
   setEarthOverlay(image: HTMLImageElement | null) { (this.globeOf('earth') as EarthGlobe).overlay(image) }
   setSunPhoto(image: HTMLImageElement | null) { (this.globeOf('sun') as SunGlobe).photo(image) }
+  /** Globes that stay a dot of light a little longer. The picture would stand still for half a second if it had to wait for their shaders, so those are made in the background. */
+  private unmade = new Set<Globe>()
   private globeOf(id: string): Globe {
     const node = this.nodes.get(id)!
-    if (!node.globe) { const d = this.deep.get(id); node.globe = d ? deepGlobe(d) : makeGlobe(node.body); this.scene.add(node.globe.root) }
-    return node.globe
+    if (node.globe) return node.globe
+    const d = this.deep.get(id), globe = (node.globe = d ? deepGlobe(d) : makeGlobe(node.body))
+    this.scene.add(globe.root)
+    // The Earth is the first thing to see, so there is nothing to keep moving yet.
+    if (d || id === 'earth') return globe
+    const made = () => { this.unmade.delete(globe); this.dirty = true }
+    this.unmade.add(globe)
+    this.renderer.compileAsync(globe.root, this.camera, this.scene).then(made, made)
+    return globe
   }
 
   setPins(pins: Pin[]) {
@@ -1361,13 +1370,13 @@ export class Space {
       const solid = node.px > 0.6 || (body.id === 'sun' && far < LY * 0.011) || (body.kind === 'comet' && node.px > 1e-9)
       if (solid) {
         const globe = this.globeOf(body.id)
-        globe.root.visible = true
+        globe.root.visible = !this.unmade.has(globe)
         const sunKm = length(node.at)
         globe.update({ rel, sun: sunKm ? unit(sub(this.lamp(node), node.at)) : [0, 1, 0], axes: node.axes, px: node.px, seconds, toEarth: sub(earth, node.at), sunKm })
       } else if (node.globe) node.globe.root.visible = false
       const parent = body.parent ? this.nodes.get(body.parent)! : null
       const apart = parent ? Math.hypot(node.x - parent.x, node.y - parent.y) : Infinity
-      if (node.px < 2.2 && body.id !== 'sun' && (distant ? far < LY * 0.011 : planets) && node.front && (apart > 5 || focus === body.id) && count < 120) {
+      if ((node.px < 2.2 || (node.globe && this.unmade.has(node.globe))) && body.id !== 'sun' && (distant ? far < LY * 0.011 : planets) && node.front && (apart > 5 || focus === body.id) && count < 120) {
         const big = body.kind === 'planet'
         // Pulled slightly towards the eye so a planet's own surface doesn't hide it.
         position.setXYZ(count, rel[0], rel[1], rel[2])

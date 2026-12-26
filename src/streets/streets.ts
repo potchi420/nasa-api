@@ -100,6 +100,7 @@ export class Streets {
     }))
     this.sheet.frustumCulled = false
     this.sheetScene.add(this.sheet)
+    for (const scene of [this.skyScene, this.sheetScene]) void renderer.compileAsync(scene, this.camera)
   }
 
   // ---- The map in use ----
@@ -331,7 +332,7 @@ export class Streets {
   /** How steeply you have to look down to see the spot over what stands around it, for eight distances. */
   private walls: number[] = Array(8).fill(-HALF)
   private wall(j: number, topAt: (s: Spot) => number | null) {
-    const share = 0.25 + 0.1 * j, away = this.dist * share, h = topAt(moved(this.at, Math.sin(this.heading) * away, Math.cos(this.heading) * away))
+    const share = 0.15 + 0.115 * j, away = this.dist * share, h = topAt(moved(this.at, Math.sin(this.heading) * away, Math.cos(this.heading) * away))
     // You can look over it, or stand on this side of it.
     this.walls[j] = h === null ? -HALF : Math.min(Math.atan2(h - this.floor, away), Math.acos(share))
   }
@@ -493,7 +494,7 @@ export class Streets {
     map.tiles.errorFalloffDensity = 1 / ((ahead?.dist ?? this.dist) * 4 + 2500)
     map.update()
     const { downloading, parsing, queued } = (map.tiles as unknown as { stats: Record<string, number> }).stats
-    this.busy = downloading + parsing + queued > 0 ? 40 : Math.max(0, this.busy - 1)
+    this.busy = downloading + parsing + queued + (this.open?.building ?? 0) > 0 ? 40 : Math.max(0, this.busy - 1)
   }
 
   /** Before arriving: keeps fetching what will be in view. */
@@ -502,21 +503,50 @@ export class Streets {
     this.update(clock, 16, time)
     this.aim(projection)
   }
+  /** The map that is ready to be seen, and the one that is being made ready. */
+  private rehearsed: EarthMap | null = null
+  private rehearsing: EarthMap | null = null
+  /**
+   * Without this, the picture would stand still for most of a second when the map comes into view, while its shaders are made and all of its pictures go to the graphics card.
+   * The shaders are made in the background instead, for drawing it see-through and for drawing it on the screen, and then a few pieces at a time are drawn where nobody sees them.
+   */
+  private async rehearse(map: EarthMap) {
+    if (this.rehearsing === map) return
+    this.rehearsing = map
+    const { renderer, eye } = this, { children } = map.tiles.group
+    const shaders = (on: WebGLRenderTarget | null) => { renderer.setRenderTarget(on); const made = renderer.compileAsync(map.scene, eye); renderer.setRenderTarget(null); return made }
+    await Promise.all([shaders(this.sheer()), shaders(null)])
+    for (const pieces = new Set(children); pieces.size && map === this.map; await new Promise(requestAnimationFrame)) {
+      const some = new Set([...pieces].slice(0, 3)), hidden = children.filter((c) => c.visible && !some.has(c))
+      for (const piece of some) pieces.delete(piece)
+      for (const piece of hidden) piece.visible = false
+      renderer.setRenderTarget(this.sheer())
+      renderer.render(map.scene, eye)
+      renderer.setRenderTarget(null)
+      for (const piece of hidden) piece.visible = true
+    }
+    this.rehearsed = map
+  }
 
+  /** What the map is drawn on while it is see-through. */
+  private sheer() {
+    const full = this.renderer.getDrawingBufferSize(new Vector2())
+    if (this.target?.width !== full.x || this.target.height !== full.y) { this.target?.dispose(); this.target = new WebGLRenderTarget(full.x, full.y, { samples: this.sharp ? 4 : 0, minFilter: LinearFilter, magFilter: LinearFilter, colorSpace: SRGBColorSpace }) }
+    return this.target
+  }
   /** Draws the map, see-through while it arrives. */
   private lay(scene: Scene, share: number) {
     const { renderer } = this
     if (share >= 0.999) { renderer.clearDepth(); renderer.render(scene, this.eye); return }
-    const full = renderer.getDrawingBufferSize(new Vector2())
-    if (this.target?.width !== full.x || this.target.height !== full.y) { this.target?.dispose(); this.target = new WebGLRenderTarget(full.x, full.y, { samples: this.sharp ? 4 : 0, minFilter: LinearFilter, magFilter: LinearFilter, colorSpace: SRGBColorSpace }) }
     const a = renderer.getClearAlpha()
-    renderer.setRenderTarget(this.target)
+    const target = this.sheer()
+    renderer.setRenderTarget(target)
     renderer.setClearAlpha(0)
     renderer.clear()
     renderer.render(scene, this.eye)
     renderer.setRenderTarget(null)
     renderer.setClearAlpha(a)
-    this.sheet.material.uniforms.uPicture.value = this.target.texture
+    this.sheet.material.uniforms.uPicture.value = target.texture
     this.sheet.material.uniforms.uShow.value = share
     renderer.render(this.sheetScene, this.eye)
   }
@@ -528,7 +558,10 @@ export class Streets {
     this.aim(projection)
     const { map } = this
     this.waited += dt
-    if (map && map.tiles.visibleTiles.size && (this.shown > 0 || this.clear > 0.45 || this.waited > 6000 || this.above < HANDOVER * 0.35)) this.shown = Math.min(1, this.shown + (this.calm ? 1 : dt / 700))
+    if (map && map.tiles.visibleTiles.size && (this.shown > 0 || this.clear > 0.45 || this.waited > 6000 || this.above < HANDOVER * 0.35)) {
+      if (this.rehearsed === map || this.waited > 9000) this.shown = Math.min(1, this.shown + (this.calm ? 1 : dt / 700))
+      else this.rehearse(map).catch(() => { this.rehearsed = map })
+    }
     this.hidesGlobe = this.shown === 1
 
     const day = smooth(-0.21, 0.2, s.y) ** 1.6, thick = Math.exp(-this.above / 8500), dusk = 1 - smooth(0.02, 0.35, s.y)

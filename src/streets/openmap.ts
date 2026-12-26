@@ -1,6 +1,7 @@
-import { Color, DirectionalLight, HemisphereLight, Scene, ShapeUtils, Vector3, type Camera, type Vector2, type WebGLRenderer } from 'three'
+import { Color, DirectionalLight, HemisphereLight, Scene, ShapeUtils, Vector3, WebGLRenderTarget, type BatchedMesh, type Camera, type Group, type Vector2, type WebGLRenderer } from 'three'
 import { DownloadPriorityQueue, PriorityQueue, TilesRenderer } from '3d-tiles-renderer'
 import * as plugins from '3d-tiles-renderer/plugins'
+import { crowd, hash, oneByOne, shadeOf, type House, type Reader } from './crowd'
 import { DARK, Facade } from './facade'
 import { fromEarth, horizonFrom, reach, type Spot } from './geo'
 import { mend } from './heights'
@@ -45,7 +46,6 @@ class Paced extends PriorityQueue {
 
 export interface PlaceName { properties: Record<string, unknown>; lat: number; lon: number; position: { x: number; y: number; z: number } }
 const nameOf = (p: Record<string, unknown>) => String(p['name:en'] ?? p['name:latin'] ?? p.name ?? '')
-const hash = (n: number) => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x) }
 /** The colour someone wrote down for a building, softened a little, since nothing outdoors is pure black or white. */
 const paints = new Map<string, string | null>()
 function paintOf(written: unknown): string | null {
@@ -118,11 +118,11 @@ class Guide extends plugins.MVTAnnotationsDriver {
 
 /** The parts of the library that keep the names and the buildings. */
 interface Marks {
-  buildings: { material: unknown; sampleBuildingHeight(lat: number, lon: number): number | null }
+  buildings: { group: Group; material: unknown; _batches: Map<string, BatchedMesh>; _instanceIds: Map<House, number>; _applyColor(house: House): void; add(house: House): void; delete(house: House): void; update(): void; sampleBuildingHeight(lat: number, lon: number): number | null }
   anchorManager: { lines: Iterable<{ enabled: boolean }> }
   pointManager: { points: Iterable<{ enabled: boolean }> }
-  settlingManager: { maxSettleTimeMs: number; needsUpdate: boolean }
-  parseTileQueue: { maxUpdateTimeMs: number }
+  settlingManager: { maxSettleTimeMs: number; needsUpdate: boolean; _getSettleThreshold(item: object): number }
+  parseTileQueue: { maxUpdateTimeMs: number; callback: Reader }
   occupancy: { needsUpdate: boolean }
 }
 
@@ -142,7 +142,7 @@ export class OpenMap implements EarthMap {
   /** Where the map is looked at from, and metres above the ground there. */
   views: (Spot & { above: number })[] = []
 
-  constructor(renderer: WebGLRenderer, private camera: Camera, sharp: boolean) {
+  constructor(private renderer: WebGLRenderer, private camera: Camera, sharp: boolean) {
     const { tiles } = this
     this.scene.add(tiles.group, this.sun, this.sun.target, this.dome)
     this.ground = new TerrariumMeshPlugin({ url: `${HEIGHTS[0]}terrarium/{z}/{x}/{y}.png`, maxZoom: 14 })
@@ -214,10 +214,66 @@ export class OpenMap implements EarthMap {
     this.tiles.registerPlugin(names)
     const marks = names as unknown as Marks
     marks.buildings.material = new Facade()
+    this.houses(marks)
     // A city has tens of thousands of houses. The library would take its time over them.
-    marks.parseTileQueue.maxUpdateTimeMs = 4
+    marks.parseTileQueue.maxUpdateTimeMs = 5
     marks.settlingManager.maxSettleTimeMs = 3
     this.marks = marks
+  }
+
+  /** All houses stay hidden until their shaders are made. Those come out differently for the screen and for a picture that is drawn apart. */
+  private async shaders(all: Group, lot: BatchedMesh) {
+    this.shaded = true
+    all.visible = false
+    const made = [new WebGLRenderTarget(1, 1), null].map((on) => { this.renderer.setRenderTarget(on); return this.renderer.compileAsync(lot, this.camera, this.scene) })
+    await Promise.allSettled(made)
+    all.visible = true
+  }
+  private shaded = false
+  /** Lots of houses that are still to be built. */
+  private lots = new Map<string, Set<House>>()
+  get building() { return this.lots.size }
+  /** Changes how the library reads, builds and draws houses, so that it can cope with a hundred thousand of them. */
+  private houses({ buildings: all, parseTileQueue: queue, settlingManager: settling }: Marks) {
+    // The library sets this once the street map has answered.
+    let read = queue.callback
+    Object.defineProperty(queue, 'callback', { get: () => read, set: (own: Reader) => { read = oneByOne(own, ({ properties, type }) => this.guide.filterAnnotation('building', properties, type)) } })
+    const { lots } = this, { _batches: built, _instanceIds: numbers } = all, add = all.add.bind(all), remove = all.delete.bind(all), build = all.update.bind(all), colour = all._applyColor.bind(all), fresh: BatchedMesh[] = []
+    all.group.addEventListener('childadded', ({ child }) => fresh.push(child as BatchedMesh))
+    all.add = (house) => {
+      const key = (house.tileKey += `~${house.lot}`), lot = lots.get(key)
+      if (lot) lot.add(house)
+      else lots.set(key, new Set([house]))
+    }
+    all.delete = (house) => { if (!lots.get(house.tileKey)?.delete(house)) remove(house) }
+    // One lot in each frame. A whole city in one go would freeze the picture for seconds.
+    all.update = () => {
+      for (const [key, lot] of lots) {
+        lots.delete(key)
+        for (const house of lot) {
+          // The library does this as well, but it needs seconds to get through a large city, and the houses stay hidden until then.
+          const height = this.ground.sampleCartographicElevation(house.lat, house.lon)
+          if (height !== null) { house.baseHeight = height; house.ready = true }
+          add(house)
+        }
+        if (lot.size) break
+      }
+      build()
+      for (const lot of fresh.splice(0)) {
+        crowd(lot)
+        if (!this.shaded) void this.shaders(all.group, lot)
+      }
+    }
+    // Left alone, it moves a house only if that makes a difference of almost four metres, which is a whole house.
+    const enough = settling._getSettleThreshold.bind(settling)
+    settling._getSettleThreshold = (item) => ('baseHeight' in item ? 0.3 : enough(item))
+    // Each time that a house or a piece of ground changes, the library looks up the height of every house again. That is every frame, unless it has to wait a little.
+    let due = false, last = 0
+    Object.defineProperty(settling, 'needsUpdate', { get: () => due && performance.now() - last > 300, set: (is: boolean) => { if (due && !is) last = performance.now(); due = is } })
+    all._applyColor = (house) => {
+      if (house.id.includes('#') && !paintOf(house.properties.colour)) built.get(house.tileKey)?.setColorAt(numbers.get(house)!, shadeOf(house))
+      else colour(house)
+    }
   }
 
   readonly rough = 0

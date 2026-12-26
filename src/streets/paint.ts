@@ -1,6 +1,7 @@
 /** Paints streets, water and greens from OpenStreetMap over the satellite picture. */
-type Point = { x: number; y: number }
-interface Feature { properties: Record<string, unknown>; type: number; loadGeometry(): Point[][] }
+export type Point = { x: number; y: number }
+/** An entry of the map. */
+export interface Feature { id?: unknown; extent?: number; properties: Record<string, unknown>; type: number; loadGeometry(): Point[][] }
 export interface VectorTile { layers: Record<string, { length: number; feature(i: number): Feature }> }
 type Colour = [number, number, number]
 type Box = [number, number, number, number]

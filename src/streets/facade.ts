@@ -3,7 +3,10 @@ import { MeshLambertMaterial } from 'three'
 /** 1 when it is dark, for the lights behind the windows. */
 export const DARK = { value: 0 }
 
-/** Walls with rows of windows, since the map knows a building's outline and height but not what it looks like. */
+/**
+ * Walls with rows of windows, since the map knows a building's outline and height but not what it looks like.
+ * Many houses are drawn in one go (see crowd.ts), so each corner knows the number of its house.
+ */
 export class Facade extends MeshLambertMaterial {
   constructor() {
     super({ vertexColors: true })
@@ -11,13 +14,12 @@ export class Facade extends MeshLambertMaterial {
       shader.uniforms.uDark = DARK
       shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>
         varying vec3 vWall; varying vec3 vFace; varying float vOwn;`)
+        .replace('#include <batching_pars_vertex>', `#include <batching_pars_vertex>
+        attribute float house;
+        #define getIndirectIndex(drawn) house`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
         vWall = position; vFace = normal;
-        #ifdef USE_BATCHING
-          vOwn = fract(sin(float(getIndirectIndex(gl_DrawID)) * 12.9898) * 43758.5453);
-        #else
-          vOwn = 0.5;
-        #endif`)
+        vOwn = fract(sin(house * 12.9898) * 43758.5453);`)
       shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `#include <common>
         uniform float uDark; varying vec3 vWall; varying vec3 vFace; varying float vOwn; float lamp = 0.0;`)
         .replace('#include <color_fragment>', `#include <color_fragment>
